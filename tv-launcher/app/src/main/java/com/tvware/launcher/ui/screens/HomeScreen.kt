@@ -62,8 +62,10 @@ import androidx.tv.material3.Text
 import com.tvware.launcher.data.AppArtwork
 import com.tvware.launcher.data.AppInfo
 import com.tvware.launcher.data.BackgroundMode
+import com.tvware.launcher.data.backgroundBlurRadiusDp
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.components.AppTile
+import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.StatusBar
 import com.tvware.launcher.ui.theme.LauncherColors
 
@@ -215,6 +217,7 @@ fun HomeScreen(
         LauncherBackground(
             mode = uiState.backgroundMode,
             customBitmap = uiState.customBackgroundBitmap,
+            blurPercent = uiState.backgroundBlurPercent,
         )
 
         val glowArtwork = playingArtwork ?: lastGlowArtwork
@@ -446,6 +449,7 @@ fun HomeScreen(
                 networkStatus = uiState.networkStatus,
                 backgroundMode = uiState.backgroundMode,
                 customBackgroundBitmap = uiState.customBackgroundBitmap,
+                backgroundBlurPercent = uiState.backgroundBlurPercent,
                 isVisible = uiState.showMediaScreen,
                 lyricsEnabled = uiState.lyricsEnabled,
                 lyricsState = uiState.lyricsState,
@@ -493,6 +497,7 @@ internal fun LauncherBackground(
     mode: BackgroundMode,
     customBitmap: ImageBitmap?,
     scrimAlpha: Float = 0.52f,
+    blurPercent: Int = 0,
 ) {
     when (mode) {
         BackgroundMode.BLACK -> {
@@ -520,12 +525,21 @@ internal fun LauncherBackground(
 
         BackgroundMode.CUSTOM_FILE -> {
             if (customBitmap != null) {
+                val blurDp = backgroundBlurRadiusDp(blurPercent).dp
                 Box(modifier = Modifier.fillMaxSize()) {
                     Image(
                         bitmap = customBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (blurDp > 0.dp) {
+                                    Modifier.blur(blurDp, BlurredEdgeTreatment.Unbounded)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                     Box(
                         modifier = Modifier
@@ -533,11 +547,19 @@ internal fun LauncherBackground(
                             .background(Color.Black.copy(alpha = scrimAlpha)),
                     )
                 }
-            } else {
+            } else if (!LocalVideoWallpaperActive.current) {
+                // Video host is not active (or the file failed validation): use the standard fallback.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(LauncherColors.BgBlack),
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    LauncherColors.BgGraphiteTop,
+                                    LauncherColors.BgGraphiteBottom,
+                                ),
+                            ),
+                        ),
                 )
             }
         }

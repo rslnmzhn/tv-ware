@@ -15,9 +15,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 class WebSettingsServerTest {
 
@@ -51,7 +54,13 @@ class WebSettingsServerTest {
                 override suspend fun getSnapshot(): WebSettingsSnapshot = state
 
                 override suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot {
-                    patch.backgroundMode?.let { state = state.copy(backgroundMode = it) }
+                    patch.backgroundMode?.let {
+                        state = state.copy(backgroundMode = it)
+                        if (it == BackgroundMode.CUSTOM_FILE) {
+                            state = state.copy(hasCustomBackground = true, customBackgroundType = "image")
+                        }
+                    }
+                    patch.backgroundBlurPercent?.let { state = state.copy(backgroundBlurPercent = it.coerceIn(0, 100)) }
                     patch.gridColumns?.let { state = state.copy(gridColumns = it) }
                     patch.mediaScreenEnabled?.let { state = state.copy(mediaScreenEnabled = it) }
                     patch.lyricsEnabled?.let { state = state.copy(lyricsEnabled = it) }
@@ -80,7 +89,11 @@ class WebSettingsServerTest {
 
                 override suspend fun saveCustomBackground(bytes: ByteArray): Boolean {
                     uploadedBytes = bytes
-                    state = state.copy(backgroundMode = BackgroundMode.CUSTOM_FILE, hasCustomBackground = true)
+                    state = state.copy(
+                        backgroundMode = BackgroundMode.CUSTOM_FILE,
+                        hasCustomBackground = true,
+                        customBackgroundType = "video",
+                    )
                     return true
                 }
 
@@ -108,6 +121,9 @@ class WebSettingsServerTest {
             assertTrue(html.contains("data-lyrics-anim"))
             assertTrue(html.contains("Apple Music"))
             assertTrue(html.contains("syncOffsetInput"))
+            assertTrue(html.contains("Загрузить фото или видео"))
+            assertTrue(html.contains("bgBlurRange"))
+            assertTrue(html.contains("Стандартный"))
             htmlConn.disconnect()
 
             val postConn = (URL("$baseUrl/api/settings").openConnection() as HttpURLConnection).apply {
@@ -118,7 +134,7 @@ class WebSettingsServerTest {
             }
             postConn.outputStream.use {
                 it.write(
-                    """{"gridColumns":6,"spicyLyricsApiKey":"sl_sk_secret_9876","unhidePackage":"com.hidden.app","lyricsAnimation":"APPLE","lyricsSyncOffsetMs":-150}"""
+                    """{"gridColumns":6,"spicyLyricsApiKey":"sl_sk_secret_9876","unhidePackage":"com.hidden.app","lyricsAnimation":"APPLE","lyricsSyncOffsetMs":-150,"backgroundBlurPercent":35}"""
                         .toByteArray(),
                 )
             }
@@ -127,6 +143,7 @@ class WebSettingsServerTest {
             assertEquals(6, updatedJson.getInt("gridColumns"))
             assertEquals("APPLE", updatedJson.getString("lyricsAnimation"))
             assertEquals(-150, updatedJson.getInt("lyricsSyncOffsetMs"))
+            assertEquals(35, updatedJson.getInt("backgroundBlurPercent"))
             assertTrue(updatedJson.getBoolean("hasSpicyLyricsKey"))
             assertEquals("••••9876", updatedJson.getString("spicyLyricsKeyHint"))
             assertFalse(updatedJson.toString().contains("sl_sk_secret_9876"))
@@ -156,6 +173,133 @@ class WebSettingsServerTest {
         } finally {
             server.stop()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun backgroundUploadStreamsToTempFileClampsBlurAndRejectsOversize() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uploadDir = Files.createTempDirectory("tv-bg-upload-test").toFile()
+        var state = WebSettingsSnapshot(
+            backgroundMode = BackgroundMode.GRADIENT,
+            hasCustomBackground = false,
+            gridColumns = 5,
+            mediaScreenEnabled = true,
+            mediaAccessGranted = true,
+            lyricsEnabled = true,
+            lyricsAnimation = LyricsAnimation.APPLE,
+            lyricsSyncOffsetMs = 0,
+            hasSpicyLyricsKey = false,
+            spicyLyricsKeyHint = "",
+            autoStartHapp = true,
+            hiddenApps = emptyList(),
+            visibleApps = emptyList(),
+        )
+        var uploadedSize = -1L
+        var uploadedPrefix = ""
+        var uploadedContentType: String? = null
+        var rejectUpload = false
+        val server = WebSettingsServer(
+            scope = scope,
+            preferredPort = 0,
+            hostAddressProvider = { "127.0.0.1" },
+            uploadTempDir = uploadDir,
+            handler = object : WebSettingsHandler {
+                override suspend fun getSnapshot(): WebSettingsSnapshot = state
+                override suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot {
+                    patch.backgroundBlurPercent?.let { state = state.copy(backgroundBlurPercent = it.coerceIn(0, 100)) }
+                    return state
+                }
+                override suspend fun saveCustomBackground(bytes: ByteArray): Boolean = false
+                override suspend fun saveCustomBackgroundFile(file: File, contentType: String?): Boolean {
+                    if (rejectUpload) return false
+                    uploadedSize = file.length()
+                    uploadedPrefix = file.inputStream().use { input ->
+                        val bytes = ByteArray(8)
+                        val read = input.read(bytes)
+                        String(bytes, 0, read.coerceAtLeast(0), StandardCharsets.US_ASCII)
+                    }
+                    uploadedContentType = contentType
+                    state = state.copy(
+                        backgroundMode = BackgroundMode.CUSTOM_FILE,
+                        hasCustomBackground = true,
+                        customBackgroundType = "video",
+                    )
+                    return true
+                }
+                override suspend fun clearCustomBackground() = Unit
+            },
+        )
+        try {
+            val info = server.start()!!
+            val base = "http://127.0.0.1:${info.port}"
+            val payload = ByteArray(200_000) { index -> (index % 251).toByte() }
+            val upload = (URL("$base/api/background").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setFixedLengthStreamingMode(payload.size)
+                setRequestProperty("X-Auth-Token", info.token)
+                setRequestProperty("Content-Type", "video/mp4")
+            }
+            upload.outputStream.use { it.write(payload) }
+            assertEquals(200, upload.responseCode)
+            val uploadedJson = JSONObject(upload.inputStream.bufferedReader().readText())
+            assertTrue(uploadedJson.getBoolean("hasCustomBackground"))
+            assertEquals("video", uploadedJson.getString("customBackgroundType"))
+            assertEquals(payload.size.toLong(), uploadedSize)
+            assertEquals(payload.copyOfRange(0, 8).toString(StandardCharsets.US_ASCII), uploadedPrefix)
+            assertEquals("video/mp4", uploadedContentType)
+            upload.disconnect()
+            for (attempt in 0 until 50) {
+                if (uploadDir.listFiles().isNullOrEmpty()) break
+                Thread.sleep(20)
+            }
+            assertTrue("temp upload was not cleaned", uploadDir.listFiles().isNullOrEmpty())
+
+            rejectUpload = true
+            val invalid = (URL("$base/api/background").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setFixedLengthStreamingMode(4)
+                setRequestProperty("X-Auth-Token", info.token)
+            }
+            invalid.outputStream.use { it.write(byteArrayOf(1, 2, 3, 4)) }
+            assertEquals(400, invalid.responseCode)
+            invalid.disconnect()
+            assertTrue(uploadDir.listFiles().isNullOrEmpty())
+
+            val oversized = Socket("127.0.0.1", info.port).use { socket ->
+                socket.soTimeout = 2_000
+                socket.getOutputStream().write(
+                    (
+                        "POST /api/background HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1\r\n" +
+                            "X-Auth-Token: ${info.token}\r\n" +
+                            "Content-Length: ${120L * 1024L * 1024L}\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(StandardCharsets.ISO_8859_1),
+                )
+                socket.getOutputStream().flush()
+                socket.getInputStream().bufferedReader().readLine()
+            }
+            assertTrue(oversized.orEmpty().contains("413"))
+
+            for ((input, expected) in listOf(150 to 100, -20 to 0)) {
+                val patch = (URL("$base/api/settings").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("X-Auth-Token", info.token)
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                patch.outputStream.use { it.write("""{"backgroundBlurPercent":$input}""".toByteArray()) }
+                assertEquals(200, patch.responseCode)
+                assertEquals(expected, JSONObject(patch.inputStream.bufferedReader().readText()).getInt("backgroundBlurPercent"))
+                patch.disconnect()
+            }
+        } finally {
+            server.stop()
+            scope.cancel()
+            uploadDir.deleteRecursively()
         }
     }
 

@@ -12,6 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -45,10 +47,13 @@ data class WebSettingsSnapshot(
     val autoStartHapp: Boolean,
     val hiddenApps: List<WebAppItem>,
     val visibleApps: List<WebAppItem>,
+    val customBackgroundType: String = "none",
+    val backgroundBlurPercent: Int = 0,
 )
 
 data class WebSettingsPatch(
     val backgroundMode: BackgroundMode? = null,
+    val backgroundBlurPercent: Int? = null,
     val gridColumns: Int? = null,
     val mediaScreenEnabled: Boolean? = null,
     val lyricsEnabled: Boolean? = null,
@@ -67,6 +72,8 @@ interface WebSettingsHandler {
     suspend fun getSnapshot(): WebSettingsSnapshot
     suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot
     suspend fun saveCustomBackground(bytes: ByteArray): Boolean
+    suspend fun saveCustomBackgroundFile(file: File, contentType: String?): Boolean =
+        saveCustomBackground(file.readBytes())
     suspend fun clearCustomBackground()
 }
 
@@ -84,6 +91,7 @@ class WebSettingsServer(
     private val preferredPort: Int = DEFAULT_PORT,
     private val hostAddressProvider: () -> String? = ::findLanIpv4Address,
     private val socketTimeoutMs: Int = SOCKET_TIMEOUT_MS,
+    private val uploadTempDir: File = File(System.getProperty("java.io.tmpdir") ?: "."),
 ) {
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
@@ -137,6 +145,7 @@ class WebSettingsServer(
     }
 
     private suspend fun handleClient(socket: Socket, expectedToken: String) {
+        var uploadedFile: File? = null
         try {
             socket.use { client ->
                 client.soTimeout = socketTimeoutMs
@@ -146,6 +155,7 @@ class WebSettingsServer(
                     writeResponse(output, 400, "text/plain; charset=utf-8", "Bad Request".toByteArray())
                     return
                 }
+                uploadedFile = request.uploadFile
                 if (request.tooLarge) {
                     writeResponse(output, 413, "text/plain; charset=utf-8", "Payload Too Large".toByteArray())
                     return
@@ -180,13 +190,14 @@ class WebSettingsServer(
                         writeResponse(output, 200, "application/json; charset=utf-8", json)
                     }
                     request.method == "POST" && request.path == "/api/background" -> {
-                        if (request.body.isEmpty()) {
-                            writeResponse(output, 400, "text/plain; charset=utf-8", "Empty image".toByteArray())
+                        val upload = request.uploadFile
+                        if (upload == null || upload.length() == 0L) {
+                            writeResponse(output, 400, "text/plain; charset=utf-8", "Empty upload".toByteArray())
                             return
                         }
-                        val saved = handler.saveCustomBackground(request.body)
+                        val saved = handler.saveCustomBackgroundFile(upload, request.headers["content-type"])
                         if (!saved) {
-                            writeResponse(output, 400, "text/plain; charset=utf-8", "Invalid image".toByteArray())
+                            writeResponse(output, 400, "text/plain; charset=utf-8", "Invalid image or video".toByteArray())
                             return
                         }
                         val json = snapshotToJson(handler.getSnapshot()).toString().toByteArray(StandardCharsets.UTF_8)
@@ -206,6 +217,8 @@ class WebSettingsServer(
             throw e
         } catch (_: Throwable) {
             // Ignore per-client socket/IO errors (e.g. browser preconnect timeouts) so the server stays alive.
+        } finally {
+            runCatching { uploadedFile?.delete() }
         }
     }
 
@@ -216,6 +229,7 @@ class WebSettingsServer(
         val headers: Map<String, String>,
         val body: ByteArray,
         val tooLarge: Boolean = false,
+        val uploadFile: File? = null,
     )
 
     private fun readHttpRequest(input: InputStream): HttpRequest? {
@@ -259,8 +273,41 @@ class WebSettingsServer(
         }
 
         val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
-        if (contentLength < 0L || contentLength > MAX_UPLOAD_BYTES) {
+        val isBackgroundUpload = method == "POST" && path == "/api/background"
+        val maxBodyBytes = if (isBackgroundUpload) MAX_BACKGROUND_UPLOAD_BYTES else MAX_UPLOAD_BYTES
+        if (contentLength < 0L || contentLength > maxBodyBytes) {
             return HttpRequest(method, path, queryParams, headers, ByteArray(0), tooLarge = true)
+        }
+        if (isBackgroundUpload) {
+            if (contentLength == 0L) {
+                return HttpRequest(method, path, queryParams, headers, ByteArray(0), uploadFile = null)
+            }
+            uploadTempDir.mkdirs()
+            val temp = runCatching { File.createTempFile("bg_upload_", ".part", uploadTempDir) }.getOrNull()
+                ?: return null
+            try {
+                FileOutputStream(temp).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = contentLength
+                    while (remaining > 0L) {
+                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (read < 0) throw java.io.EOFException()
+                        out.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+            } catch (_: Throwable) {
+                runCatching { temp.delete() }
+                return null
+            }
+            return HttpRequest(
+                method = method,
+                path = path,
+                queryParams = queryParams,
+                headers = headers,
+                body = ByteArray(0),
+                uploadFile = temp,
+            )
         }
         val body = ByteArray(contentLength.toInt())
         var offset = 0
@@ -308,8 +355,14 @@ class WebSettingsServer(
         } else {
             null
         }
+        val blurPercent = if (obj.has("backgroundBlurPercent") && !obj.isNull("backgroundBlurPercent")) {
+            obj.optInt("backgroundBlurPercent", 0).coerceIn(0, 100)
+        } else {
+            null
+        }
         return WebSettingsPatch(
             backgroundMode = bgMode,
+            backgroundBlurPercent = blurPercent,
             gridColumns = gridColumns,
             mediaScreenEnabled = obj.optNullableBoolean("mediaScreenEnabled"),
             lyricsEnabled = obj.optNullableBoolean("lyricsEnabled"),
@@ -330,6 +383,8 @@ class WebSettingsServer(
     private fun snapshotToJson(snapshot: WebSettingsSnapshot): JSONObject = JSONObject().apply {
         put("backgroundMode", snapshot.backgroundMode.name)
         put("hasCustomBackground", snapshot.hasCustomBackground)
+        put("customBackgroundType", snapshot.customBackgroundType)
+        put("backgroundBlurPercent", snapshot.backgroundBlurPercent)
         put("gridColumns", snapshot.gridColumns)
         put("mediaScreenEnabled", snapshot.mediaScreenEnabled)
         put("mediaAccessGranted", snapshot.mediaAccessGranted)
@@ -410,6 +465,7 @@ class WebSettingsServer(
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_JSON_BYTES = 64 * 1024
         private const val MAX_UPLOAD_BYTES = 20L * 1024L * 1024L
+        private const val MAX_BACKGROUND_UPLOAD_BYTES = 96L * 1024L * 1024L
     }
 }
 

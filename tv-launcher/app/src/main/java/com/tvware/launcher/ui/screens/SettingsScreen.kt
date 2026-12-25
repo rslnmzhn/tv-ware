@@ -40,6 +40,8 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.tvware.launcher.data.BackgroundMediaKind
+import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.theme.LauncherColors
 import com.tvware.launcher.web.generateQrBitmap
@@ -50,6 +52,9 @@ fun SettingsScreen(
     onRequestMediaAccess: () -> Unit,
     onRetryServer: () -> Unit,
     onDebugApplePreview: (() -> Unit)? = null,
+    onBackgroundModeChange: (BackgroundMode) -> Unit = {},
+    onBackgroundBlurAdjust: (Int) -> Unit = {},
+    onClearCustomBackground: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,6 +76,7 @@ fun SettingsScreen(
             mode = uiState.backgroundMode,
             customBitmap = uiState.customBackgroundBitmap,
             scrimAlpha = 0.72f,
+            blurPercent = uiState.backgroundBlurPercent,
         )
 
         Column(
@@ -203,6 +209,64 @@ fun SettingsScreen(
                             },
                             active = uiState.lyricsEnabled,
                         )
+                        val hasCustomBackground = !uiState.customBackgroundPath.isNullOrBlank()
+                        StatusLine(
+                            label = "Фон:",
+                            value = when (uiState.backgroundMode) {
+                                BackgroundMode.BLACK -> "чёрный"
+                                BackgroundMode.GRADIENT -> "стандартный"
+                                BackgroundMode.CUSTOM_FILE -> when (uiState.customBackgroundKind) {
+                                    BackgroundMediaKind.VIDEO -> "видеообои"
+                                    BackgroundMediaKind.IMAGE -> "фотообои"
+                                    BackgroundMediaKind.NONE -> "обои"
+                                }
+                            },
+                            active = uiState.backgroundMode == BackgroundMode.CUSTOM_FILE && hasCustomBackground,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ActionChip(
+                                label = "Стандартный",
+                                onClick = { onBackgroundModeChange(BackgroundMode.GRADIENT) },
+                            )
+                            ActionChip(
+                                label = "Чёрный",
+                                onClick = { onBackgroundModeChange(BackgroundMode.BLACK) },
+                            )
+                            if (hasCustomBackground) {
+                                ActionChip(
+                                    label = "Обои",
+                                    onClick = { onBackgroundModeChange(BackgroundMode.CUSTOM_FILE) },
+                                )
+                                ActionChip(
+                                    label = "Удалить",
+                                    onClick = onClearCustomBackground,
+                                )
+                            }
+                        }
+                        if (hasCustomBackground) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ActionChip(
+                                    label = "−10%",
+                                    onClick = { onBackgroundBlurAdjust(-10) },
+                                )
+                                Text(
+                                    text = "Размытие ${uiState.backgroundBlurPercent}%",
+                                    style = TextStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = LauncherColors.TextPrimary,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                                ActionChip(
+                                    label = "+10%",
+                                    onClick = { onBackgroundBlurAdjust(10) },
+                                )
+                            }
+                        }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (!uiState.mediaState.hasAccess) {

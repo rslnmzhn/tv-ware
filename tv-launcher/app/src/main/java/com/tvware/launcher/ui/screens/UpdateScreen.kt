@@ -72,6 +72,7 @@ fun UpdateScreen(
             mode = uiState.backgroundMode,
             customBitmap = uiState.customBackgroundBitmap,
             scrimAlpha = 0.72f,
+            blurPercent = uiState.backgroundBlurPercent,
         )
 
         Column(

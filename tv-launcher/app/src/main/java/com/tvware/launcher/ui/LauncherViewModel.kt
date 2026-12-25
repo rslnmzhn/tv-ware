@@ -18,8 +18,14 @@ import androidx.lifecycle.viewModelScope
 import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.AppArtwork
 import com.tvware.launcher.data.AppInfo
+import com.tvware.launcher.data.BackgroundMediaKind
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LauncherSettings
+import com.tvware.launcher.data.MAX_CUSTOM_IMAGE_BYTES
+import com.tvware.launcher.data.MAX_CUSTOM_VIDEO_BYTES
+import com.tvware.launcher.data.backgroundMediaKindName
+import com.tvware.launcher.data.detectBackgroundMediaKind
+import com.tvware.launcher.data.isSupportedVideoWallpaper
 import com.tvware.launcher.data.LyricLine
 import com.tvware.launcher.data.LyricSyllable
 import com.tvware.launcher.data.LyricsAnimation
@@ -72,6 +78,8 @@ data class LauncherUiState(
     val backgroundMode: BackgroundMode = BackgroundMode.GRADIENT,
     val customBackgroundPath: String? = null,
     val customBackgroundBitmap: ImageBitmap? = null,
+    val customBackgroundKind: BackgroundMediaKind = BackgroundMediaKind.NONE,
+    val backgroundBlurPercent: Int = 0,
     val networkStatus: NetworkStatus = NetworkStatus(),
     val mediaScreenEnabled: Boolean = true,
     val lyricsEnabled: Boolean = true,
@@ -149,7 +157,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val updater = app.launcherUpdater
 
     private val backgroundLock = Mutex()
-    private val customBgBitmap = MutableStateFlow<ImageBitmap?>(null)
+    private val customBackground = MutableStateFlow(BackgroundPreview())
     private val mediaVisibility = MutableStateFlow(MediaScreenVisibilityState())
     private val lyricsBinding = MutableStateFlow<LyricsBinding?>(null)
     private val webSettingsUrl = MutableStateFlow<String?>(null)
@@ -164,6 +172,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val webSettingsServer = WebSettingsServer(
         scope = viewModelScope,
         handler = createWebSettingsHandler(),
+        uploadTempDir = File(app.cacheDir, "background_upload"),
     )
     @Volatile
     private var latestMediaEnabled = true
@@ -172,6 +181,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val mediaDisplay = MediaDisplayController(
         scope = viewModelScope,
         crossfadeSeconds = { latestCrossfadeSeconds },
+    )
+
+    private data class BackgroundPreview(
+        val bitmap: ImageBitmap? = null,
+        val kind: BackgroundMediaKind = BackgroundMediaKind.NONE,
     )
 
     private data class MediaUiBundle(
@@ -188,7 +202,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         repository.apps,
         preferences.settingsFlow,
         networkMonitor.status,
-        customBgBitmap,
+        customBackground,
         combine(
             mediaDisplay.state,
             mediaMonitor.state,
@@ -221,8 +235,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         },
-    ) { installed, settings, netStatus, bgBitmap, bundle ->
-        buildUiState(installed, settings, netStatus, bgBitmap, bundle)
+    ) { installed, settings, netStatus, bg, bundle ->
+        buildUiState(installed, settings, netStatus, bg, bundle)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -252,13 +266,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch {
             preferences.settingsFlow
-                .map { it.backgroundMode to it.customBackgroundPath }
+                .map { Triple(it.backgroundMode, it.customBackgroundPath, it.backgroundBlurPercent) }
                 .distinctUntilChanged()
-                .collect { (mode, path) ->
-                    customBgBitmap.value = if (mode == BackgroundMode.CUSTOM_FILE && !path.isNullOrBlank()) {
-                        iconCache.loadCustomBackground(path)
+                .collect { (mode, path, _) ->
+                    val file = path?.takeIf { mode == BackgroundMode.CUSTOM_FILE && it.isNotBlank() }?.let(::File)
+                    customBackground.value = if (file != null && file.isFile) {
+                        val kind = withContext(Dispatchers.IO) { detectBackgroundMediaKind(file) }
+                        val bitmap = if (kind == BackgroundMediaKind.IMAGE) {
+                            iconCache.loadCustomBackground(file.absolutePath)
+                        } else {
+                            null
+                        }
+                        BackgroundPreview(bitmap = bitmap, kind = if (bitmap == null && kind == BackgroundMediaKind.IMAGE) {
+                            BackgroundMediaKind.NONE
+                        } else {
+                            kind
+                        })
                     } else {
-                        null
+                        BackgroundPreview()
                     }
                 }
         }
@@ -409,7 +434,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setBackgroundMode(mode: BackgroundMode) {
-        viewModelScope.launch { preferences.setBackgroundMode(mode) }
+        viewModelScope.launch {
+            if (mode != BackgroundMode.CUSTOM_FILE ||
+                preferences.settingsFlow.first().customBackgroundPath?.let { File(it).isFile } == true
+            ) {
+                preferences.setBackgroundMode(mode)
+            }
+        }
+    }
+
+    fun adjustBackgroundBlur(deltaPercent: Int) {
+        viewModelScope.launch {
+            val current = preferences.settingsFlow.first().backgroundBlurPercent
+            preferences.setBackgroundBlurPercent((current + deltaPercent).coerceIn(0, 100))
+        }
     }
 
     fun setMediaScreenEnabled(enabled: Boolean) {
@@ -677,26 +715,69 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         removeBackground(old)
     }
 
-    private suspend fun saveCustomBackgroundBytes(bytes: ByteArray): Boolean = backgroundLock.withLock {
-        if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) return@withLock false
-        val old = preferences.settingsFlow.first().customBackgroundPath
-        val target = withContext(Dispatchers.IO) {
-            File.createTempFile("custom_bg_", ".img", app.filesDir)
-        }
-        var committed = false
-        try {
-            withContext(Dispatchers.IO) {
-                target.writeBytes(bytes)
-            }
-            if (iconCache.loadCustomBackground(target.absolutePath) == null) return@withLock false
-            preferences.setCustomBackgroundPath(target.absolutePath)
-            committed = true
-            removeBackground(old)
-            true
-        } catch (_: IOException) {
-            false
+    private suspend fun saveCustomBackgroundBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > MAX_CUSTOM_VIDEO_BYTES) return false
+        val uploadDir = File(app.cacheDir, "background_upload").apply { mkdirs() }
+        val temp = withContext(Dispatchers.IO) {
+            runCatching {
+                File.createTempFile("bg_bytes_", ".part", uploadDir).also { it.writeBytes(bytes) }
+            }.getOrNull()
+        } ?: return false
+        return try {
+            saveUploadedBackground(temp, contentType = null)
         } finally {
-            if (!committed) removeBackground(target.absolutePath)
+            withContext(Dispatchers.IO) { runCatching { temp.delete() } }
+        }
+    }
+
+    private suspend fun saveUploadedBackground(source: File, contentType: String?): Boolean =
+        backgroundLock.withLock {
+            if (!source.isFile || source.length() <= 0L) return@withLock false
+            val kind = withContext(Dispatchers.IO) { detectBackgroundMediaKind(source) }
+            if (kind == BackgroundMediaKind.NONE) return@withLock false
+            val sizeLimit = if (kind == BackgroundMediaKind.IMAGE) {
+                MAX_CUSTOM_IMAGE_BYTES
+            } else {
+                MAX_CUSTOM_VIDEO_BYTES
+            }
+            if (source.length() > sizeLimit) return@withLock false
+            val valid = withContext(Dispatchers.IO) {
+                when (kind) {
+                    BackgroundMediaKind.IMAGE -> iconCache.loadCustomBackground(source.absolutePath) != null
+                    BackgroundMediaKind.VIDEO -> isSupportedVideoWallpaper(source)
+                    BackgroundMediaKind.NONE -> false
+                }
+            }
+            if (!valid) return@withLock false
+
+            val old = preferences.settingsFlow.first().customBackgroundPath
+            val extension = if (kind == BackgroundMediaKind.VIDEO) ".mp4" else ".img"
+            val target = File(app.filesDir, "custom_bg_${System.currentTimeMillis()}_${System.nanoTime()}$extension")
+            if (!withContext(Dispatchers.IO) { moveBackgroundFile(source, target) }) return@withLock false
+            var committed = false
+            try {
+                preferences.setCustomBackgroundPath(target.absolutePath)
+                committed = true
+                removeBackground(old)
+                true
+            } catch (_: IOException) {
+                false
+            } finally {
+                if (!committed) removeBackground(target.absolutePath)
+            }
+        }
+
+    private fun moveBackgroundFile(source: File, target: File): Boolean {
+        if (source.absolutePath == target.absolutePath) return true
+        if (runCatching { source.renameTo(target) }.getOrDefault(false)) return true
+        return runCatching {
+            source.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            true
+        }.getOrElse {
+            target.delete()
+            false
         }
     }
 
@@ -714,9 +795,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .map { WebAppItem(it.packageName, it.label, isPinned = it.packageName in pinnedSet) }
             val key = settings.spicyLyricsApiKey
             val hint = if (key.length >= 4) "••••${key.takeLast(4)}" else if (key.isNotEmpty()) "••••" else ""
+            val backgroundFile = settings.customBackgroundPath?.takeIf { it.isNotBlank() }?.let(::File)
+            val backgroundKind = if (backgroundFile != null && backgroundFile.isFile) {
+                withContext(Dispatchers.IO) { detectBackgroundMediaKind(backgroundFile) }
+            } else {
+                BackgroundMediaKind.NONE
+            }
             return WebSettingsSnapshot(
                 backgroundMode = settings.backgroundMode,
-                hasCustomBackground = !settings.customBackgroundPath.isNullOrBlank(),
+                hasCustomBackground = backgroundKind != BackgroundMediaKind.NONE,
+                customBackgroundType = backgroundMediaKindName(backgroundKind),
+                backgroundBlurPercent = settings.backgroundBlurPercent,
                 gridColumns = settings.gridColumns,
                 mediaScreenEnabled = settings.mediaScreenEnabled,
                 mediaAccessGranted = mediaMonitor.state.value.hasAccess,
@@ -734,10 +823,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         override suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot {
             patch.backgroundMode?.let { mode ->
-                if (mode != BackgroundMode.CUSTOM_FILE || !preferences.settingsFlow.first().customBackgroundPath.isNullOrBlank()) {
+                val hasFile = preferences.settingsFlow.first().customBackgroundPath?.let { File(it).isFile } == true
+                if (mode != BackgroundMode.CUSTOM_FILE || hasFile) {
                     preferences.setBackgroundMode(mode)
                 }
             }
+            patch.backgroundBlurPercent?.let { preferences.setBackgroundBlurPercent(it) }
             patch.gridColumns?.let { preferences.setGridColumns(it) }
             patch.mediaScreenEnabled?.let { preferences.setMediaScreenEnabled(it) }
             patch.lyricsEnabled?.let { preferences.setLyricsEnabled(it) }
@@ -757,6 +848,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         override suspend fun saveCustomBackground(bytes: ByteArray): Boolean =
             saveCustomBackgroundBytes(bytes)
+
+        override suspend fun saveCustomBackgroundFile(file: File, contentType: String?): Boolean =
+            saveUploadedBackground(file, contentType)
 
         override suspend fun clearCustomBackground() {
             backgroundLock.withLock {
@@ -1050,7 +1144,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         installed: List<AppInfo>,
         settings: LauncherSettings,
         netStatus: NetworkStatus,
-        bgBitmap: ImageBitmap?,
+        background: BackgroundPreview,
         bundle: MediaUiBundle,
     ): LauncherUiState {
         val mediaState = bundle.media
@@ -1087,7 +1181,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             gridColumns = settings.gridColumns,
             backgroundMode = settings.backgroundMode,
             customBackgroundPath = settings.customBackgroundPath,
-            customBackgroundBitmap = bgBitmap,
+            customBackgroundBitmap = background.bitmap,
+            customBackgroundKind = background.kind,
+            backgroundBlurPercent = settings.backgroundBlurPercent,
             networkStatus = netStatus,
             mediaScreenEnabled = settings.mediaScreenEnabled,
             lyricsEnabled = settings.lyricsEnabled,

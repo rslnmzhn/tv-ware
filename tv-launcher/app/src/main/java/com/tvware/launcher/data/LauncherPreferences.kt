@@ -29,6 +29,7 @@ data class LauncherSettings(
     val gridColumns: Int = 5,
     val backgroundMode: BackgroundMode = BackgroundMode.GRADIENT,
     val customBackgroundPath: String? = null,
+    val backgroundBlurPercent: Int = 0,
     val mediaScreenEnabled: Boolean = true,
     val lyricsEnabled: Boolean = true,
     val lyricsAnimation: LyricsAnimation = LyricsAnimation.APPLE,
@@ -51,6 +52,7 @@ class LauncherPreferences(private val context: Context) {
                 ?.let { runCatching { BackgroundMode.valueOf(it) }.getOrNull() }
                 ?: BackgroundMode.GRADIENT,
             customBackgroundPath = prefs[KEY_CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
+            backgroundBlurPercent = (prefs[KEY_BG_BLUR_PERCENT] ?: 0).coerceIn(0, 100),
             mediaScreenEnabled = prefs[KEY_MEDIA_SCREEN_ENABLED] ?: true,
             lyricsEnabled = prefs[KEY_LYRICS_ENABLED] ?: true,
             lyricsAnimation = LyricsAnimation.parse(prefs[KEY_LYRICS_ANIMATION]),
@@ -131,6 +133,12 @@ class LauncherPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setBackgroundBlurPercent(percent: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_BG_BLUR_PERCENT] = percent.coerceIn(0, 100)
+        }
+    }
+
     suspend fun setMediaScreenEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_MEDIA_SCREEN_ENABLED] = enabled
@@ -207,6 +215,7 @@ class LauncherPreferences(private val context: Context) {
         val KEY_GRID_COLUMNS = intPreferencesKey("grid_columns")
         val KEY_BG_MODE = stringPreferencesKey("background_mode")
         val KEY_CUSTOM_BG_PATH = stringPreferencesKey("custom_bg_path")
+        val KEY_BG_BLUR_PERCENT = intPreferencesKey("background_blur_percent")
         val KEY_MEDIA_SCREEN_ENABLED = booleanPreferencesKey("media_screen_enabled")
         val KEY_LYRICS_ENABLED = booleanPreferencesKey("lyrics_enabled")
         val KEY_LYRICS_ANIMATION = stringPreferencesKey("lyrics_animation")

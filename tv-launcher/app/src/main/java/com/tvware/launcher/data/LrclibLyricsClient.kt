@@ -321,7 +321,7 @@ class LrclibLyricsClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://lrclib.net"
         const val CLIENT_USER_AGENT =
-            "TVWare-LRCLIB/1.0.86 (+https://github.com/rslnmzhn/tv-ware)"
+            "TVWare-LRCLIB/1.0.87 (+https://github.com/rslnmzhn/tv-ware)"
         const val LRCLIB_ATTRIBUTION = "Текст: LRCLIB"
 
         private const val TIMEOUT_MS = 6_000

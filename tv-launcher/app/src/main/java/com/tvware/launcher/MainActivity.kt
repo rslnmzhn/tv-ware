@@ -12,26 +12,35 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import com.tvware.launcher.data.AppInfo
+import com.tvware.launcher.data.BackgroundMediaKind
+import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LyricsAnimation
 import com.tvware.launcher.data.MediaNotificationListenerService
 import com.tvware.launcher.ui.LauncherViewModel
 import com.tvware.launcher.ui.components.AppContextDialog
+import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
+import com.tvware.launcher.ui.components.WallpaperVideoHost
 import com.tvware.launcher.ui.screens.HomeScreen
 import com.tvware.launcher.ui.screens.SettingsScreen
 import com.tvware.launcher.ui.screens.UpdateScreen
 import com.tvware.launcher.ui.theme.TvLauncherTheme
+import java.io.File
 
 private data class TileMenu(val app: AppInfo, val pinnedRow: Boolean, val index: Int, val count: Int)
 
@@ -52,6 +61,26 @@ class MainActivity : ComponentActivity() {
             TvLauncherTheme {
                 val state by model.uiState.collectAsStateWithLifecycle()
                 val update by model.updateState.collectAsStateWithLifecycle()
+                var videoFailed by remember(
+                    state.backgroundMode,
+                    state.customBackgroundPath,
+                    state.customBackgroundKind,
+                ) { mutableStateOf(false) }
+                val videoPath = state.customBackgroundPath.orEmpty()
+                val videoActive = state.backgroundMode == BackgroundMode.CUSTOM_FILE &&
+                    state.customBackgroundKind == BackgroundMediaKind.VIDEO &&
+                    videoPath.isNotBlank() &&
+                    !videoFailed
+                CompositionLocalProvider(LocalVideoWallpaperActive provides videoActive) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (videoActive) {
+                            WallpaperVideoHost(
+                                file = File(videoPath),
+                                blurPercent = state.backgroundBlurPercent,
+                                modifier = Modifier.fillMaxSize(),
+                                onFailed = { videoFailed = true },
+                            )
+                        }
                 var settings by remember { mutableStateOf(false) }
                 var updates by remember { mutableStateOf(false) }
                 var menu by remember { mutableStateOf<TileMenu?>(null) }
@@ -97,6 +126,9 @@ class MainActivity : ComponentActivity() {
                         } else {
                             null
                         },
+                        onBackgroundModeChange = model::setBackgroundMode,
+                        onBackgroundBlurAdjust = model::adjustBackgroundBlur,
+                        onClearCustomBackground = model::clearCustomBackground,
                         onBack = { settings = false },
                     )
                 } else if (updates) {
@@ -150,6 +182,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismiss = { menu = null },
                     )
+                }
+                    }
                 }
             }
         }

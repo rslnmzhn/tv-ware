@@ -176,6 +176,7 @@ fun MediaScreen(
     networkStatus: NetworkStatus,
     backgroundMode: BackgroundMode,
     customBackgroundBitmap: ImageBitmap?,
+    backgroundBlurPercent: Int = 0,
     isVisible: Boolean,
     lyricsEnabled: Boolean,
     lyricsState: LyricsState,
@@ -314,6 +315,7 @@ fun MediaScreen(
             animate = isVisible,
             backgroundMode = backgroundMode,
             customBackgroundBitmap = customBackgroundBitmap,
+            backgroundBlurPercent = backgroundBlurPercent,
         )
 
         Column(
@@ -602,11 +604,13 @@ internal fun MediaBackdrop(
     animate: Boolean,
     backgroundMode: BackgroundMode,
     customBackgroundBitmap: ImageBitmap?,
+    backgroundBlurPercent: Int = 0,
 ) {
     LauncherBackground(
         mode = backgroundMode,
         customBitmap = customBackgroundBitmap,
         scrimAlpha = 0.72f,
+        blurPercent = backgroundBlurPercent,
     )
 
     FluidBackground(

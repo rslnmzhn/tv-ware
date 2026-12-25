@@ -1,8 +1,15 @@
 package com.tvware.launcher
 
 import android.service.dreams.DreamService
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -15,14 +22,19 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.tvware.launcher.data.BackgroundMediaKind
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LauncherSettings
 import com.tvware.launcher.data.MediaMonitorState
 import com.tvware.launcher.data.NetworkStatus
+import com.tvware.launcher.data.detectBackgroundMediaKind
+import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
+import com.tvware.launcher.ui.components.WallpaperVideoHost
 import com.tvware.launcher.ui.screens.IdleDreamScreen
 import com.tvware.launcher.ui.theme.TvLauncherTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryOwner {
 
@@ -64,27 +76,59 @@ class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryO
                     val settings by app.preferences.settingsFlow.collectAsStateWithLifecycle(
                         initialValue = LauncherSettings(),
                     )
-                    val customBg by produceState<ImageBitmap?>(
-                        initialValue = null,
+                    val background by produceState<Pair<BackgroundMediaKind, ImageBitmap?>>(
+                        initialValue = BackgroundMediaKind.NONE to null,
                         settings.backgroundMode,
                         settings.customBackgroundPath,
                     ) {
                         val path = settings.customBackgroundPath
                         value = if (settings.backgroundMode == BackgroundMode.CUSTOM_FILE && !path.isNullOrBlank()) {
                             withContext(Dispatchers.IO) {
-                                app.iconCache.loadCustomBackground(path)
+                                val file = File(path)
+                                if (!file.isFile) {
+                                    BackgroundMediaKind.NONE to null
+                                } else {
+                                    val kind = detectBackgroundMediaKind(file)
+                                    if (kind == BackgroundMediaKind.IMAGE) {
+                                        kind to app.iconCache.loadCustomBackground(path)
+                                    } else {
+                                        kind to null
+                                    }
+                                }
                             }
                         } else {
-                            null
+                            BackgroundMediaKind.NONE to null
                         }
                     }
-
-                    IdleDreamScreen(
-                        media = mediaState.activeMedia,
-                        networkStatus = networkStatus,
-                        backgroundMode = settings.backgroundMode,
-                        customBackgroundBitmap = customBg,
-                    )
+                    var videoFailed by remember(
+                        settings.backgroundMode,
+                        settings.customBackgroundPath,
+                        background.first,
+                    ) { mutableStateOf(false) }
+                    val videoPath = settings.customBackgroundPath
+                    val videoActive = settings.backgroundMode == BackgroundMode.CUSTOM_FILE &&
+                        background.first == BackgroundMediaKind.VIDEO &&
+                        !videoPath.isNullOrBlank() &&
+                        !videoFailed
+                    CompositionLocalProvider(LocalVideoWallpaperActive provides videoActive) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (videoActive && !videoPath.isNullOrBlank()) {
+                                WallpaperVideoHost(
+                                    file = File(videoPath),
+                                    blurPercent = settings.backgroundBlurPercent,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onFailed = { videoFailed = true },
+                                )
+                            }
+                            IdleDreamScreen(
+                                media = mediaState.activeMedia,
+                                networkStatus = networkStatus,
+                                backgroundMode = settings.backgroundMode,
+                                customBackgroundBitmap = background.second,
+                                backgroundBlurPercent = settings.backgroundBlurPercent,
+                            )
+                        }
+                    }
                 }
             }
         }

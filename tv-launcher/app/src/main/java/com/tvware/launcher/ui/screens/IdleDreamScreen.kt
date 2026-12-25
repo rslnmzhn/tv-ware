@@ -69,6 +69,7 @@ fun IdleDreamScreen(
     networkStatus: NetworkStatus,
     backgroundMode: BackgroundMode,
     customBackgroundBitmap: ImageBitmap?,
+    backgroundBlurPercent: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -117,6 +118,7 @@ fun IdleDreamScreen(
                 animate = true,
                 backgroundMode = backgroundMode,
                 customBackgroundBitmap = customBackgroundBitmap,
+                backgroundBlurPercent = backgroundBlurPercent,
             )
 
             Column(
@@ -229,6 +231,7 @@ fun IdleDreamScreen(
                 mode = backgroundMode,
                 customBitmap = customBackgroundBitmap,
                 scrimAlpha = 0.68f,
+                blurPercent = backgroundBlurPercent,
             )
             Box(
                 modifier = Modifier

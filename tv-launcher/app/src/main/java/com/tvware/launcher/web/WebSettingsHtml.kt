@@ -83,6 +83,7 @@ internal fun buildWebSettingsHtml(): String = """
       font-size: 14px;
     }
     input[type="file"] { display: none; }
+    input[type="range"] { flex: 1 1 220px; min-width: 0; accent-color: var(--accent); }
     .hint { font-size: 13px; color: var(--muted); margin: 0; }
     .app-list { display: flex; flex-direction: column; gap: 8px; }
     .app-item {
@@ -108,15 +109,24 @@ internal fun buildWebSettingsHtml(): String = """
     </header>
 
     <section class="card">
-      <h2>Фон</h2>
+      <h2>Фон и обои (локально)</h2>
       <div class="row">
+        <button type="button" data-bg="GRADIENT">Стандартный</button>
         <button type="button" data-bg="BLACK">Чёрный</button>
-        <button type="button" data-bg="GRADIENT">Графит</button>
-        <button type="button" data-bg="CUSTOM_FILE" id="bgCustomBtn">Изображение</button>
-        <label class="file-btn" for="bgFile">Загрузить фото</label>
-        <input id="bgFile" type="file" accept="image/*">
-        <button type="button" id="bgClearBtn" class="danger" style="display:none">Сбросить</button>
+        <button type="button" data-bg="CUSTOM_FILE" id="bgCustomBtn">Обои</button>
       </div>
+      <div class="row">
+        <label class="file-btn" for="bgFile">Загрузить фото или видео</label>
+        <input id="bgFile" type="file" accept="image/*,video/mp4,video/webm,.mp4,.webm">
+        <button type="button" id="bgClearBtn" class="danger" style="display:none">Удалить обои</button>
+      </div>
+      <p id="bgTypeHint" class="hint"></p>
+      <div class="row">
+        <span class="hint">Размытие фона</span>
+        <input id="bgBlurRange" type="range" min="0" max="100" step="1" value="0">
+        <span id="bgBlurValue" class="hint">0%</span>
+      </div>
+      <p class="hint">Файл передаётся по локальной сети и хранится только на ТВ. Изображения — до 20 МБ, видео MP4/WebM — до 96 МБ; звук видео не воспроизводится. Это локальный импорт, а не сопряжение Wallpaper Engine; scene.pkg и сцены не поддерживаются.</p>
     </section>
 
     <section class="card">
@@ -226,6 +236,23 @@ internal fun buildWebSettingsHtml(): String = """
       });
       document.getElementById('bgCustomBtn').style.display = state.hasCustomBackground ? '' : 'none';
       document.getElementById('bgClearBtn').style.display = state.hasCustomBackground ? '' : 'none';
+      const blurRange = document.getElementById('bgBlurRange');
+      const blurValue = document.getElementById('bgBlurValue');
+      const blurPercent = Math.max(0, Math.min(100, Number(state.backgroundBlurPercent) || 0));
+      if (document.activeElement !== blurRange) blurRange.value = blurPercent;
+      if (blurValue) blurValue.textContent = blurPercent + '%';
+      const bgTypeHint = document.getElementById('bgTypeHint');
+      if (bgTypeHint) {
+        if (!state.hasCustomBackground) {
+          bgTypeHint.textContent = 'Загрузите фото или видео с ПК в этой панели.';
+        } else if (state.customBackgroundType === 'video') {
+          bgTypeHint.textContent = 'Загружено видеообои (без звука).';
+        } else if (state.customBackgroundType === 'image') {
+          bgTypeHint.textContent = 'Загружено фотообои.';
+        } else {
+          bgTypeHint.textContent = 'Файл обоев недоступен.';
+        }
+      }
 
       document.querySelectorAll('[data-cols]').forEach(btn => {
         btn.classList.toggle('active', Number(btn.dataset.cols) === state.gridColumns);
@@ -365,7 +392,13 @@ internal fun buildWebSettingsHtml(): String = """
       const file = ev.target.files && ev.target.files[0];
       ev.target.value = '';
       if (!file) return;
-      setStatus('Загрузка фото...', '');
+      const looksVideo = (file.type || '').startsWith('video/') || /\.(mp4|webm)$/i.test(file.name || '');
+      const limit = looksVideo ? 96 * 1024 * 1024 : 20 * 1024 * 1024;
+      if (file.size > limit) {
+        setStatus('Файл больше лимита (' + Math.round(limit / 1048576) + ' МБ)', 'err');
+        return;
+      }
+      setStatus('Загрузка обоев...', '');
       try {
         const state = await api('/api/background', {
           method: 'POST',
@@ -373,10 +406,31 @@ internal fun buildWebSettingsHtml(): String = """
           body: file,
         });
         render(state);
-        setStatus('Фон обновлён', 'ok');
+        setStatus('Обои обновлены', 'ok');
       } catch (e) {
         setStatus('Ошибка: ' + e.message, 'err');
       }
+    });
+
+    let blurTimer = null;
+    document.getElementById('bgBlurRange').addEventListener('input', () => {
+      const range = document.getElementById('bgBlurRange');
+      const value = Math.max(0, Math.min(100, Math.round(Number(range.value) || 0)));
+      document.getElementById('bgBlurValue').textContent = value + '%';
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(async () => {
+        try {
+          const state = await api('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ backgroundBlurPercent: value }),
+          });
+          document.getElementById('bgBlurValue').textContent = state.backgroundBlurPercent + '%';
+          setStatus('Сохранено', 'ok');
+        } catch (e) {
+          setStatus('Ошибка: ' + e.message, 'err');
+        }
+      }, 120);
     });
 
     document.getElementById('bgClearBtn').addEventListener('click', async () => {
