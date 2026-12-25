@@ -285,6 +285,267 @@ class LrclibLyricsTest {
     }
 
     @Test
+    fun exactlyMatchingSyncedWinsButLooseMalformedOrWrongDurationSyncedDoesNotDisplacePlain() {
+        val json = """
+            [
+              {
+                "id": 10,
+                "trackName": "Synthetic Song",
+                "artistName": "Synthetic Artist",
+                "duration": 180,
+                "syncedLyrics": null,
+                "plainLyrics": "Synthetic exact plain"
+              },
+              {
+                "id": 11,
+                "trackName": "Synthetic Song (Live Edit)",
+                "artistName": "Synthetic Artist",
+                "duration": 180,
+                "syncedLyrics": "[00:01.00]Synthetic live line\n[00:03.00]Synthetic live next",
+                "plainLyrics": null
+              },
+              {
+                "id": 12,
+                "trackName": "Synthetic Song",
+                "artistName": "Synthetic Artist",
+                "duration": 180,
+                "syncedLyrics": "[ar:Synthetic]\n[00:01.00]\n",
+                "plainLyrics": "Synthetic malformed fallback"
+              }
+            ]
+        """.trimIndent()
+
+        val exactPlain = LrclibLyricsClient.parseLrclibSearch(
+            json = json,
+            title = "Synthetic Song",
+            artist = "Synthetic Artist",
+            album = "",
+            durationMs = 180_000L,
+        )
+        assertNotNull(exactPlain)
+        assertEquals("lrclib:10", exactPlain!!.trackId)
+        assertEquals(LyricsSyncType.STATIC, exactPlain.syncType)
+        assertEquals(listOf("Synthetic exact plain"), exactPlain.lines.map { it.text })
+
+        val durationJson = """
+            [
+              {
+                "id": 20,
+                "trackName": "Synthetic Song",
+                "artistName": "Synthetic Artist",
+                "duration": 180,
+                "syncedLyrics": null,
+                "plainLyrics": "Synthetic exact duration plain"
+              },
+              {
+                "id": 21,
+                "trackName": "Synthetic Song",
+                "artistName": "Synthetic Artist",
+                "duration": 185,
+                "syncedLyrics": "[00:01.00]Synthetic slightly longer version",
+                "plainLyrics": null
+              }
+            ]
+        """.trimIndent()
+        val durationPlain = LrclibLyricsClient.parseLrclibSearch(
+            json = durationJson,
+            title = "Synthetic Song",
+            artist = "Synthetic Artist",
+            album = "",
+            durationMs = 180_000L,
+        )
+        assertNotNull(durationPlain)
+        assertEquals("lrclib:20", durationPlain!!.trackId)
+        assertEquals(LyricsSyncType.STATIC, durationPlain.syncType)
+
+        assertNull(
+            LrclibLyricsClient.parseLrclibSearch(
+                json = "[{\"id\":22,\"trackName\":\"Synthetic Song\",\"artistName\":\"Synthetic Artist\",\"duration\":180,\"syncedLyrics\":\"[ar:Synthetic]\\nnot timed\",\"plainLyrics\":null}]",
+                title = "Synthetic Song",
+                artist = "Synthetic Artist",
+                album = "",
+                durationMs = 180_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun clientUpgradesPlainOnlySearchResultViaMatchingSyncedFallback() = runBlocking {
+        val requests = AtomicInteger(0)
+        val seenPaths = CopyOnWriteArrayList<String>()
+        val seenHeaders = CopyOnWriteArrayList<Map<String, String>>()
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val worker = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use { client ->
+                    val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.ISO_8859_1))
+                    val requestLine = reader.readLine() ?: return@use
+                    val headers = mutableMapOf<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val idx = line.indexOf(':')
+                        if (idx > 0) {
+                            headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                        }
+                    }
+                    requests.incrementAndGet()
+                    val rawPath = requestLine.split(' ').getOrNull(1).orEmpty()
+                    val decodedPath = URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
+                    seenPaths += rawPath
+                    seenHeaders += headers
+
+                    val fallbackPlain = """
+                        [{
+                          "id": 201,
+                          "trackName": "Synthetic Fallback",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "instrumental": false,
+                          "syncedLyrics": null,
+                          "plainLyrics": "Synthetic fallback line\nSynthetic fallback next"
+                        }]
+                    """.trimIndent()
+                    val fallbackSynced = """
+                        [{
+                          "id": 201,
+                          "trackName": "Synthetic Fallback",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "instrumental": false,
+                          "syncedLyrics": null,
+                          "plainLyrics": "Synthetic fallback line\nSynthetic fallback next"
+                        },{
+                          "id": 202,
+                          "trackName": "Synthetic Fallback",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "instrumental": false,
+                          "syncedLyrics": "[00:01.00]Synthetic fallback line\n[00:03.00]Synthetic fallback next",
+                          "plainLyrics": "Synthetic fallback line\nSynthetic fallback next"
+                        }]
+                    """.trimIndent()
+                    val noUpgradePlain = """
+                        [{
+                          "id": 301,
+                          "trackName": "Synthetic NoUpgrade",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "syncedLyrics": null,
+                          "plainLyrics": "Synthetic no upgrade plain"
+                        }]
+                    """.trimIndent()
+                    val noUpgradeFallback = """
+                        [{
+                          "id": 301,
+                          "trackName": "Synthetic NoUpgrade",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "syncedLyrics": null,
+                          "plainLyrics": "Synthetic no upgrade plain"
+                        },{
+                          "id": 302,
+                          "trackName": "Different Synthetic Tune",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "syncedLyrics": "[00:01.00]Synthetic wrong song line",
+                          "plainLyrics": null
+                        }]
+                    """.trimIndent()
+                    val exactGetPlain = """
+                        [{
+                          "id": 401,
+                          "trackName": "Synthetic ExactGet",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180,
+                          "syncedLyrics": null,
+                          "plainLyrics": "Synthetic get plain"
+                        }]
+                    """.trimIndent()
+                    val exactGetSynced = """
+                        {
+                          "id": 402,
+                          "trackName": "Synthetic ExactGet",
+                          "artistName": "Synthetic Artist",
+                          "duration": 180.4,
+                          "instrumental": false,
+                          "syncedLyrics": "[00:01.00]Synthetic get synced\n[00:03.00]Synthetic get next",
+                          "plainLyrics": "Synthetic get synced\nSynthetic get next"
+                        }
+                    """.trimIndent()
+                    val (status, body) = when {
+                        decodedPath.startsWith("/api/get?") &&
+                            decodedPath.contains("track_name=Synthetic ExactGet") -> 200 to exactGetSynced
+                        decodedPath.contains("q=Synthetic Fallback") -> 200 to fallbackSynced
+                        decodedPath.contains("track_name=Synthetic Fallback") -> 200 to fallbackPlain
+                        decodedPath.contains("q=Synthetic NoUpgrade") -> 200 to noUpgradeFallback
+                        decodedPath.contains("track_name=Synthetic NoUpgrade") -> 200 to noUpgradePlain
+                        decodedPath.contains("q=Synthetic ExactGet") -> 200 to "[]"
+                        decodedPath.contains("track_name=Synthetic ExactGet") -> 200 to exactGetPlain
+                        else -> 404 to ""
+                    }
+                    val bytes = body.toByteArray(StandardCharsets.UTF_8)
+                    val responseHeader =
+                        "HTTP/1.1 $status Test\r\nContent-Type: application/json\r\n" +
+                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().apply {
+                        write(responseHeader.toByteArray(StandardCharsets.ISO_8859_1))
+                        if (bytes.isNotEmpty()) write(bytes)
+                        flush()
+                    }
+                }
+            }
+        }
+        try {
+            val client = LrclibLyricsClient(baseUrl = "http://127.0.0.1:${server.localPort}")
+            val upgraded = client.fetchLyrics(
+                title = "Synthetic Fallback",
+                artist = "Synthetic Artist",
+                album = "",
+                durationMs = 180_000L,
+            )
+            assertTrue(upgraded is LyricsState.Ready)
+            assertEquals(LyricsSyncType.SYLLABLE, (upgraded as LyricsState.Ready).data.syncType)
+            assertEquals("lrclib:202", upgraded.data.trackId)
+            assertEquals(2, requests.get())
+            val secondPath = URLDecoder.decode(seenPaths[1], StandardCharsets.UTF_8.name())
+            assertTrue(secondPath.contains("q=Synthetic Fallback Synthetic Artist"))
+            assertEquals(LrclibLyricsClient.CLIENT_USER_AGENT, seenHeaders[1]["user-agent"])
+            assertFalse(seenHeaders[1].containsKey("authorization"))
+
+            val plain = client.fetchLyrics(
+                title = "Synthetic NoUpgrade",
+                artist = "Synthetic Artist",
+                album = "",
+                durationMs = 180_000L,
+            )
+            assertTrue(plain is LyricsState.Ready)
+            assertEquals(LyricsSyncType.STATIC, (plain as LyricsState.Ready).data.syncType)
+            assertEquals("lrclib:301", (plain as LyricsState.Ready).data.trackId)
+            assertEquals(5, requests.get())
+
+            val exactGet = client.fetchLyrics(
+                title = "Synthetic ExactGet",
+                artist = "Synthetic Artist",
+                album = "",
+                durationMs = 180_000L,
+            )
+            assertTrue(exactGet is LyricsState.Ready)
+            assertEquals(LyricsSyncType.SYLLABLE, (exactGet as LyricsState.Ready).data.syncType)
+            assertEquals("lrclib:402", exactGet.data.trackId)
+            assertEquals(8, requests.get())
+            val getPath = URLDecoder.decode(seenPaths[7], StandardCharsets.UTF_8.name())
+            assertTrue(getPath.startsWith("/api/get?"))
+            assertTrue(getPath.contains("track_name=Synthetic ExactGet"))
+            assertTrue(getPath.contains("duration=180"))
+        } finally {
+            runCatching { server.close() }
+            worker.join(1_000)
+        }
+    }
+
+    @Test
     fun clientSearchesWithoutKeyCachesAndHonorsRetryAfter() = runBlocking {
         val requests = AtomicInteger(0)
         val seenPaths = CopyOnWriteArrayList<String>()
@@ -335,10 +596,13 @@ class LrclibLyricsTest {
                         }]
                     """.trimIndent()
                     val (status, extraHeaders, body) = when {
+                        decodedPath.startsWith("/api/get?") -> Triple(404, "", "")
                         decodedPath.contains("track_name=Synthetic Alpha") -> Triple(200, "", alphaBody)
                         decodedPath.contains("track_name=Rate Limited") -> Triple(429, "Retry-After: 2\r\n", "")
                         decodedPath.contains("track_name=Synthetic Plain") -> Triple(200, "", plainBody)
-                        decodedPath.contains("track_name=Synthetic Empty") -> Triple(200, "", "[]")
+                        decodedPath.contains("q=Synthetic Plain") -> Triple(200, "", "[]")
+                        decodedPath.contains("track_name=Synthetic Empty") ||
+                            decodedPath.contains("q=Synthetic Empty") -> Triple(200, "", "[]")
                         decodedPath.contains("track_name=Synthetic Error") -> Triple(500, "", "")
                         else -> Triple(404, "", "")
                     }
@@ -413,7 +677,9 @@ class LrclibLyricsTest {
             )
             assertTrue(plain is LyricsState.Ready)
             assertEquals(LyricsSyncType.STATIC, (plain as LyricsState.Ready).data.syncType)
-            assertEquals(3, requests.get())
+            assertEquals(5, requests.get())
+            assertTrue(URLDecoder.decode(seenPaths[3], StandardCharsets.UTF_8.name()).contains("q=Synthetic Plain Synthetic Artist"))
+            assertTrue(URLDecoder.decode(seenPaths[4], StandardCharsets.UTF_8.name()).contains("/api/get?"))
 
             val empty = client.fetchLyrics(
                 title = "Synthetic Empty",
@@ -429,7 +695,7 @@ class LrclibLyricsTest {
                 durationMs = 180_000L,
             )
             assertEquals(LyricsState.NotFound, emptyCached)
-            assertEquals(4, requests.get())
+            assertEquals(8, requests.get())
 
             val failed = client.fetchLyrics(
                 title = "Synthetic Error",
@@ -438,7 +704,7 @@ class LrclibLyricsTest {
                 durationMs = 180_000L,
             )
             assertTrue(failed is LyricsState.Error)
-            assertEquals(5, requests.get())
+            assertEquals(9, requests.get())
         } finally {
             runCatching { server.close() }
             worker.join(1_000)

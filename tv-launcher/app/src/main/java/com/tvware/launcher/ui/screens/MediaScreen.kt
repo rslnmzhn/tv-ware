@@ -159,6 +159,14 @@ private val MediaControlsWakeKeys = setOf(
 
 private const val MEDIA_SEEK_STEP_MS = 10_000L
 
+internal fun lyricsFooterLabel(lyrics: LyricsData): String? {
+    val parts = buildList {
+        if (lyrics.syncType == LyricsSyncType.STATIC) add("Без синхронизации")
+        lyrics.attribution?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
 internal fun mediaControlsHideAfterMs(isVisible: Boolean, isPlaying: Boolean): Long? =
     if (isVisible && isPlaying) 5_000L else null
 
@@ -1131,9 +1139,10 @@ private fun MediaLyricsPanel(
             }
         }
 
-        if (!lyrics.attribution.isNullOrBlank()) {
+        val footerLabel = lyricsFooterLabel(lyrics)
+        if (footerLabel != null) {
             Text(
-                text = lyrics.attribution,
+                text = footerLabel,
                 textAlign = TextAlign.End,
                 style = TextStyle(
                     fontSize = 12.sp,

@@ -56,9 +56,15 @@ class LrclibLyricsClient(
     private data class ScoredCandidate(
         val index: Int,
         val score: Int,
-        val hasSynced: Boolean,
+        val strictSynced: Boolean,
+        val hasUsableSynced: Boolean,
         val durationDiffMs: Long?,
         val data: LyricsData,
+    )
+
+    private data class Selection(
+        val data: LyricsData,
+        val strictSynced: Boolean,
     )
 
     private data class LrclibRecord(
@@ -108,26 +114,105 @@ class LrclibLyricsClient(
         }
         if (now < rateLimitedUntilMs) return@withContext RateLimitError
 
-        val url = buildSearchUrl(cleanTitle, cleanArtist, cleanAlbum)
-        return@withContext when (val result = executeGet(url)) {
+        val first = executeGet(buildSearchUrl(cleanTitle, cleanArtist, cleanAlbum))
+        val arrays = ArrayList<org.json.JSONArray>(2)
+        var firstSelection: Selection? = null
+        when (first) {
             is HttpResult.Ok -> {
-                val array = runCatching { org.json.JSONArray(result.body) }.getOrNull()
+                val array = parseSearchArray(first.body)
                     ?: return@withContext LyricsState.Error("Некорректный ответ LRCLIB")
-                val parsed = parseLrclibRecords(array, cleanTitle, cleanArtist, cleanAlbum, duration)
-                if (parsed != null) {
-                    cacheAndReturn(cacheKey, LyricsState.Ready(parsed), POSITIVE_TTL_MS)
-                } else {
-                    cacheAndReturn(cacheKey, LyricsState.NotFound, NEGATIVE_TTL_MS)
+                arrays += array
+                firstSelection = selectLrclibRecords(
+                    records = array.toRecordList(),
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = cleanAlbum,
+                    durationMs = duration,
+                )
+            }
+            HttpResult.NotFound -> Unit
+            is HttpResult.RateLimited -> {
+                val cooldown = first.retryAfterMs?.takeIf { it > 0L } ?: DEFAULT_RATE_LIMIT_COOLDOWN_MS
+                rateLimitedUntilMs = nowMs() + cooldown
+                return@withContext RateLimitError
+            }
+            HttpResult.Failed -> return@withContext LyricsState.Error("Не удалось загрузить текст")
+        }
+        firstSelection?.takeIf { it.strictSynced }?.let { selection ->
+            return@withContext cacheAndReturn(cacheKey, LyricsState.Ready(selection.data), POSITIVE_TTL_MS)
+        }
+
+        // The structured search can return only a plain record (for example when
+        // album metadata differs) while a correctly matching synced version is
+        // indexed under a free-text query. Try that once before settling for plain.
+        val fallback = executeGet(buildFallbackSearchUrl(cleanTitle, cleanArtist))
+        when (fallback) {
+            is HttpResult.Ok -> {
+                val array = parseSearchArray(fallback.body)
+                if (array != null) {
+                    arrays += array
+                } else if (firstSelection == null) {
+                    return@withContext LyricsState.Error("Некорректный ответ LRCLIB")
                 }
             }
-            HttpResult.NotFound ->
-                cacheAndReturn(cacheKey, LyricsState.NotFound, NEGATIVE_TTL_MS)
             is HttpResult.RateLimited -> {
-                val cooldown = result.retryAfterMs?.takeIf { it > 0L } ?: DEFAULT_RATE_LIMIT_COOLDOWN_MS
+                val cooldown = fallback.retryAfterMs?.takeIf { it > 0L } ?: DEFAULT_RATE_LIMIT_COOLDOWN_MS
                 rateLimitedUntilMs = nowMs() + cooldown
-                RateLimitError
+                val prior = firstSelection ?: return@withContext RateLimitError
+                return@withContext cacheAndReturn(cacheKey, LyricsState.Ready(prior.data), POSITIVE_TTL_MS)
             }
-            HttpResult.Failed -> LyricsState.Error("Не удалось загрузить текст")
+            HttpResult.Failed -> {
+                val prior = firstSelection ?: return@withContext LyricsState.Error("Не удалось загрузить текст")
+                return@withContext cacheAndReturn(cacheKey, LyricsState.Ready(prior.data), POSITIVE_TTL_MS)
+            }
+            HttpResult.NotFound -> Unit
+        }
+
+        val selectionAfterSearch = selectLrclibRecords(
+            records = mergeResultArrays(arrays),
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = cleanAlbum,
+            durationMs = duration,
+        )
+        var selection = selectionAfterSearch ?: firstSelection
+        if (selection?.strictSynced != true) {
+            // Last resort for records hidden beyond search's 20-result window:
+            // LRCLIB's signature lookup checks the duration as well.
+            val exactUrl = buildExactGetUrl(cleanTitle, cleanArtist, cleanAlbum, duration)
+            if (exactUrl != null) {
+                when (val exact = executeGet(exactUrl)) {
+                    is HttpResult.Ok -> {
+                        val item = parseJsonObject(exact.body)
+                        if (item != null) {
+                            arrays += org.json.JSONArray().put(item)
+                        } else if (selection == null) {
+                            return@withContext LyricsState.Error("Некорректный ответ LRCLIB")
+                        }
+                    }
+                    is HttpResult.RateLimited -> {
+                        val cooldown = exact.retryAfterMs?.takeIf { it > 0L } ?: DEFAULT_RATE_LIMIT_COOLDOWN_MS
+                        rateLimitedUntilMs = nowMs() + cooldown
+                        if (selection == null) return@withContext RateLimitError
+                    }
+                    HttpResult.Failed -> {
+                        if (selection == null) return@withContext LyricsState.Error("Не удалось загрузить текст")
+                    }
+                    HttpResult.NotFound -> Unit
+                }
+                selection = selectLrclibRecords(
+                    records = mergeResultArrays(arrays),
+                    title = cleanTitle,
+                    artist = cleanArtist,
+                    album = cleanAlbum,
+                    durationMs = duration,
+                ) ?: selection
+            }
+        }
+        if (selection != null) {
+            cacheAndReturn(cacheKey, LyricsState.Ready(selection.data), POSITIVE_TTL_MS)
+        } else {
+            cacheAndReturn(cacheKey, LyricsState.NotFound, NEGATIVE_TTL_MS)
         }
     }
 
@@ -145,6 +230,48 @@ class LrclibLyricsClient(
             if (album.isNotEmpty()) add("album_name=${encodeQuery(album)}")
         }.joinToString("&")
         return "${baseUrl.trimEnd('/')}/api/search?$params"
+    }
+
+    private fun buildFallbackSearchUrl(title: String, artist: String): String {
+        val query = listOf(title, artist).filter { it.isNotEmpty() }.joinToString(" ")
+        return "${baseUrl.trimEnd('/')}/api/search?q=${encodeQuery(query)}"
+    }
+
+    private fun buildExactGetUrl(title: String, artist: String, album: String, durationMs: Long): String? {
+        if (durationMs <= 0L) return null
+        val params = buildList {
+            add("track_name=${encodeQuery(title)}")
+            if (artist.isNotEmpty()) add("artist_name=${encodeQuery(artist)}")
+            if (album.isNotEmpty()) add("album_name=${encodeQuery(album)}")
+            add("duration=${((durationMs + 500L) / 1_000L).coerceAtLeast(1L)}")
+        }.joinToString("&")
+        return "${baseUrl.trimEnd('/')}/api/get?$params"
+    }
+
+    private fun parseSearchArray(body: String): org.json.JSONArray? =
+        runCatching { org.json.JSONArray(body) }.getOrNull()
+
+    private fun parseJsonObject(body: String): org.json.JSONObject? =
+        runCatching { org.json.JSONObject(body) }.getOrNull()
+
+    private fun org.json.JSONArray.toRecordList(): List<org.json.JSONObject> = buildList {
+        for (index in 0 until length()) {
+            optJSONObject(index)?.let(::add)
+        }
+    }
+
+    private fun mergeResultArrays(arrays: List<org.json.JSONArray>): List<org.json.JSONObject> {
+        val merged = ArrayList<org.json.JSONObject>()
+        val seenIds = HashSet<Long>()
+        for (array in arrays) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val id = item.optLong("id", Long.MIN_VALUE)
+                if (id != Long.MIN_VALUE && !seenIds.add(id)) continue
+                merged += item
+            }
+        }
+        return merged
     }
 
     private fun executeGet(rawUrl: String): HttpResult {
@@ -194,7 +321,7 @@ class LrclibLyricsClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://lrclib.net"
         const val CLIENT_USER_AGENT =
-            "TVWare-LRCLIB/1.0.85 (+https://github.com/rslnmzhn/tv-ware)"
+            "TVWare-LRCLIB/1.0.86 (+https://github.com/rslnmzhn/tv-ware)"
         const val LRCLIB_ATTRIBUTION = "Текст: LRCLIB"
 
         private const val TIMEOUT_MS = 6_000
@@ -203,8 +330,9 @@ class LrclibLyricsClient(
         private const val POSITIVE_TTL_MS = 30 * 60_000L
         private const val NEGATIVE_TTL_MS = 5 * 60_000L
         private const val DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000L
-        private const val MAX_DURATION_TOLERANCE_MS = 15_000L
+        private const val MAX_DURATION_TOLERANCE_MS = 5_000L
         private const val MIN_DURATION_TOLERANCE_MS = 3_000L
+        private const val STRICT_SYNC_TOLERANCE_MS = 3_000L
         private const val LAST_LINE_MIN_MS = 8_000L
 
         private val RateLimitError = LyricsState.Error("Лимит запросов LRCLIB, повторите позже")
@@ -238,16 +366,21 @@ class LrclibLyricsClient(
             durationMs: Long,
         ): LyricsData? {
             val array = runCatching { org.json.JSONArray(json) }.getOrNull() ?: return null
-            return parseLrclibRecords(array, title, artist, album, durationMs)
+            val records = buildList {
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let(::add)
+                }
+            }
+            return selectLrclibRecords(records, title, artist, album, durationMs)?.data
         }
 
-        private fun parseLrclibRecords(
-            array: org.json.JSONArray,
+        private fun selectLrclibRecords(
+            records: List<org.json.JSONObject>,
             title: String,
             artist: String,
             album: String,
             durationMs: Long,
-        ): LyricsData? {
+        ): Selection? {
             val wantedTitle = normalizeMetadata(title)
             val wantedArtist = normalizeMetadata(artist)
             val wantedAlbum = normalizeMetadata(album)
@@ -256,46 +389,67 @@ class LrclibLyricsClient(
             val toleranceMs = (duration / 10L).coerceIn(MIN_DURATION_TOLERANCE_MS, MAX_DURATION_TOLERANCE_MS)
 
             val scored = buildList {
-                for (index in 0 until array.length()) {
-                    val record = parseRecord(array.optJSONObject(index)) ?: continue
-                    if (record.instrumental) continue
+                records.forEachIndexed { index, item ->
+                    val record = parseRecord(item) ?: return@forEachIndexed
+                    if (record.instrumental) return@forEachIndexed
                     val recordTitle = normalizeMetadata(record.trackName)
-                    if (!metadataMatches(wantedTitle, recordTitle)) continue
+                    if (!metadataMatches(wantedTitle, recordTitle)) return@forEachIndexed
                     val recordArtist = normalizeMetadata(record.artistName)
-                    if (wantedArtist.isNotEmpty() && !metadataMatches(wantedArtist, recordArtist)) continue
-                    val hasSynced = record.syncedLyrics != null
-                    if (!hasSynced && record.plainLyrics == null) continue
+                    if (wantedArtist.isNotEmpty() && !metadataMatches(wantedArtist, recordArtist)) {
+                        return@forEachIndexed
+                    }
 
                     val diffMs = if (duration > 0L && record.durationMs > 0L) {
                         abs(record.durationMs - duration)
                     } else {
                         null
                     }
-                    if (diffMs != null && diffMs > toleranceMs) continue
+                    if (diffMs != null && diffMs > toleranceMs) return@forEachIndexed
 
-                    var score = if (recordTitle == wantedTitle) 20 else 10
+                    // Something can sit in syncedLyrics without a single timed LRC
+                    // line. Only a usable timed result counts as synced.
+                    val effectiveDuration = duration.takeIf { it > 0L } ?: record.durationMs
+                    val syncedLines = record.syncedLyrics
+                        ?.let { parseLrcLyrics(it, effectiveDuration) }
+                        .orEmpty()
+                    val hasUsableSynced = syncedLines.isNotEmpty()
+                    if (!hasUsableSynced && record.plainLyrics == null) return@forEachIndexed
+
+                    val titleExact = recordTitle == wantedTitle
+                    val artistExact = wantedArtist.isEmpty() || recordArtist == wantedArtist
+                    val strictSynced = hasUsableSynced && titleExact && artistExact &&
+                        isStrictDurationMatch(duration, record.durationMs)
+
+                    var score = if (titleExact) 20 else 10
                     if (wantedArtist.isNotEmpty()) {
-                        score += if (recordArtist == wantedArtist) 10 else 5
+                        score += if (artistExact) 10 else 5
                     }
                     if (wantedAlbum.isNotEmpty() && metadataMatches(wantedAlbum, normalizeMetadata(record.albumName))) {
                         score += 4
                     }
-                    if (hasSynced) score += 8
+                    // Reward sync only for a strict match; otherwise a loose or
+                    // live/remix synced record can displace an exact plain result.
+                    if (strictSynced) score += 8
                     if (diffMs != null) {
                         score += (10L - (diffMs / 1_000L).coerceAtMost(10L)).toInt()
                     }
 
-                    val data = buildLyricsData(record, durationMs) ?: continue
-                    add(ScoredCandidate(index, score, hasSynced, diffMs, data))
+                    val data = buildLyricsData(record, effectiveDuration, syncedLines) ?: return@forEachIndexed
+                    add(ScoredCandidate(index, score, strictSynced, hasUsableSynced, diffMs, data))
                 }
             }
             return scored.maxWithOrNull(
-                compareBy<ScoredCandidate> { it.score }
-                    .thenBy { it.hasSynced }
+                compareBy<ScoredCandidate> { it.strictSynced }
+                    .thenBy { it.score }
+                    .thenBy { it.hasUsableSynced }
                     .thenBy { -(it.durationDiffMs ?: 0L) }
                     .thenBy { -it.index },
-            )?.data
+            )?.let { Selection(it.data, it.strictSynced) }
         }
+
+        private fun isStrictDurationMatch(trackDurationMs: Long, recordDurationMs: Long): Boolean =
+            trackDurationMs <= 0L ||
+                (recordDurationMs > 0L && abs(recordDurationMs - trackDurationMs) <= STRICT_SYNC_TOLERANCE_MS)
 
         private fun parseRecord(item: org.json.JSONObject?): LrclibRecord? {
             if (item == null) return null
@@ -318,11 +472,11 @@ class LrclibLyricsClient(
             )
         }
 
-        private fun buildLyricsData(record: LrclibRecord, durationMs: Long): LyricsData? {
-            // Prefer the live MediaSession duration; fall back to LRCLIB's record
-            // duration so a missing metadata duration does not truncate timing.
-            val trackDurationMs = durationMs.takeIf { it > 0L } ?: record.durationMs
-            val syncedLines = record.syncedLyrics?.let { parseLrcLyrics(it, trackDurationMs) }.orEmpty()
+        private fun buildLyricsData(
+            record: LrclibRecord,
+            durationMs: Long,
+            syncedLines: List<LyricLine>,
+        ): LyricsData? {
             if (syncedLines.isNotEmpty()) {
                 return LyricsData(
                     trackId = trackId(record),
