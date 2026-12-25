@@ -27,7 +27,7 @@ class LrclibLyricsTest {
             [ti:Synthetic Song]
             [offset:+500]
             [00:10.50][00:30.25] Synthetic first line
-            [00:15.000]<00:15.000>Synthetic <00:15.500>second line
+            [00:15.000]<00:15.000>Synthetic <00:15.500>second <00:15.900>line
             [00:20.5]
         """.trimIndent()
 
@@ -37,9 +37,13 @@ class LrclibLyricsTest {
         assertEquals("Synthetic first line", lines[0].text)
         assertEquals(10_000L, lines[0].startMs)
         assertEquals(14_500L, lines[0].endMs)
+        assertTrue(lines[0].syllables.isNotEmpty())
         assertEquals("Synthetic second line", lines[1].text)
         assertEquals(14_500L, lines[1].startMs)
         assertEquals(29_750L, lines[1].endMs)
+        assertEquals(listOf("Synthetic", "second", "line"), lines[1].syllables.map { it.text })
+        assertEquals(listOf(14_500L, 15_000L, 15_400L), lines[1].syllables.map { it.startMs })
+        assertEquals(listOf(15_000L, 15_400L, 29_750L), lines[1].syllables.map { it.endMs })
         assertEquals("Synthetic first line", lines[2].text)
         assertEquals(29_750L, lines[2].startMs)
         assertEquals(60_000L, lines[2].endMs)
@@ -49,6 +53,108 @@ class LrclibLyricsTest {
     fun parseLrcWithoutSyncedTextReturnsEmptyList() {
         assertTrue(LrclibLyricsClient.parseLrcLyrics("[ar:Synthetic]\n[00:01.00]\n").isEmpty())
         assertTrue(LrclibLyricsClient.parseLrcLyrics("just a plain synthetic line").isEmpty())
+    }
+
+    @Test
+    fun enhancedLrcKeepsExactSyllablesAndAmbiguousChunksFallBackToEstimate() {
+        val lrc = """
+            [00:10.00]<00:10.00>Hel<00:10.20>lo <00:10.60>world
+            [00:15.00]<00:15.00>Hello world
+            [00:20.00]<00:20.00>Back <00:20.30>again
+        """.trimIndent()
+
+        val lines = LrclibLyricsClient.parseLrcLyrics(lrc, durationMs = 30_000L)
+        assertEquals(3, lines.size)
+
+        val exact = lines[0]
+        assertEquals("Hello world", exact.text)
+        assertEquals(10_000L, exact.startMs)
+        assertEquals(15_000L, exact.endMs)
+        assertEquals(listOf("Hel", "lo", "world"), exact.syllables.map { it.text })
+        assertEquals(listOf(true, false, false), exact.syllables.map { it.isPartOfWord })
+        assertEquals(listOf(10_000L, 10_200L, 10_600L), exact.syllables.map { it.startMs })
+        assertEquals(listOf(10_200L, 10_600L, 15_000L), exact.syllables.map { it.endMs })
+
+        // A timed chunk with two words is ambiguous: estimate this line instead
+        // of silently treating the second word as starting at the chunk tag.
+        val fallback = lines[1]
+        assertEquals("Hello world", fallback.text)
+        assertEquals(listOf("Hel", "lo", "world"), fallback.syllables.map { it.text })
+        assertEquals(15_000L, fallback.syllables.first().startMs)
+        assertTrue(fallback.syllables[1].startMs > 15_000L)
+        assertTrue(fallback.syllables.last().endMs < fallback.endMs)
+
+        val exactWords = lines[2]
+        assertEquals(listOf("Back", "again"), exactWords.syllables.map { it.text })
+        assertEquals(listOf(20_000L,20_300L), exactWords.syllables.map { it.startMs })
+        assertEquals(listOf(20_300L, 30_000L), exactWords.syllables.map { it.endMs })
+    }
+
+    @Test
+    fun standardLineEstimatesSyllablesWithLengthVowelsPunctuationAndPauses() {
+        val lrc = """
+            [00:10.00]Hello, wonderful world!
+            [00:20.00]Synthetic final line
+        """.trimIndent()
+
+        val lines = LrclibLyricsClient.parseLrcLyrics(lrc, durationMs = 30_000L)
+        assertEquals(2, lines.size)
+        val first = lines[0]
+        val second = lines[1]
+        assertEquals(20_000L, first.endMs)
+        assertEquals(30_000L, second.endMs)
+
+        assertEquals(listOf("Hel", "lo,", "won", "der", "ful", "world!"), first.syllables.map { it.text })
+        assertEquals(listOf(true, false, true, true, false, false), first.syllables.map { it.isPartOfWord })
+        assertEquals(10_000L, first.syllables.first().startMs)
+        for (syllable in first.syllables) {
+            assertTrue(syllable.startMs >= 10_000L)
+            assertTrue(syllable.endMs >= syllable.startMs)
+            assertTrue(syllable.endMs <= 20_000L)
+        }
+        first.syllables.zipWithNext().forEach { (a, b) ->
+            assertTrue("Syllables must stay ordered: $a -> $b", b.startMs >= a.endMs)
+        }
+        // Punctuation after "lo," leaves a real pause before the next word.
+        assertTrue(first.syllables[2].startMs > first.syllables[1].endMs)
+        // A 10-second line interval is not stretched across a long instrumental pause.
+        assertTrue(first.syllables.last().endMs < first.endMs - 1_000L)
+        // Duration follows text weight: "world!" is longer than "lo,".
+        assertTrue(
+            (first.syllables.last().endMs - first.syllables.last().startMs) >
+                (first.syllables[1].endMs - first.syllables[1].startMs),
+        )
+
+        assertTrue(second.syllables.isNotEmpty())
+        assertEquals(20_000L, second.syllables.first().startMs)
+        assertTrue(second.syllables.last().endMs < second.endMs)
+    }
+
+    @Test
+    fun lastLineUsesTrackEndAndCompressesOrLeavesTrailingPause() {
+        val tight = LrclibLyricsClient.parseLrcLyrics(
+            "[00:58.00]One two three four five six seven eight nine ten",
+            durationMs = 60_000L,
+        ).single()
+        assertEquals(60_000L, tight.endMs)
+        assertTrue(tight.syllables.isNotEmpty())
+        assertTrue(tight.syllables.all { it.startMs >= 58_000L && it.endMs <= 60_000L })
+        assertEquals(60_000L, tight.syllables.last().endMs)
+
+        val longTail = LrclibLyricsClient.parseLrcLyrics(
+            "[00:50.00]One two three",
+            durationMs = 70_000L,
+        ).single()
+        assertEquals(70_000L, longTail.endMs)
+        assertTrue(longTail.syllables.last().endMs > 50_000L)
+        assertTrue(longTail.syllables.last().endMs < 70_000L)
+
+        // No usable track duration, or a duration before the last line: bounded fallback.
+        val unknownDuration = LrclibLyricsClient.parseLrcLyrics("[00:50.00]One two three", durationMs = 0L).single()
+        assertEquals(58_000L, unknownDuration.endMs)
+        assertTrue(unknownDuration.syllables.last().endMs < 58_000L)
+        val shortDuration = LrclibLyricsClient.parseLrcLyrics("[00:50.00]One two three", durationMs = 10_000L).single()
+        assertEquals(58_000L, shortDuration.endMs)
     }
 
     @Test
@@ -87,7 +193,7 @@ class LrclibLyricsTest {
         )
         assertNotNull(synced)
         assertEquals("lrclib:42", synced!!.trackId)
-        assertEquals(LyricsSyncType.LINE, synced.syncType)
+        assertEquals(LyricsSyncType.SYLLABLE, synced.syncType)
         assertEquals("lrclib", synced.source)
         assertEquals(LrclibLyricsClient.LRCLIB_ATTRIBUTION, synced.attribution)
         assertEquals("Synthetic timed line", synced.lines[0].text)
@@ -117,6 +223,7 @@ class LrclibLyricsTest {
         assertEquals("lrclib:43", plain!!.trackId)
         assertEquals(LyricsSyncType.STATIC, plain.syncType)
         assertEquals(listOf("Synthetic plain first", "Synthetic plain second"), plain.lines.map { it.text })
+        assertTrue(plain.lines.all { it.startMs == 0L && it.endMs == 0L && it.syllables.isEmpty() })
         assertEquals(LrclibLyricsClient.LRCLIB_ATTRIBUTION, plain.attribution)
     }
 
@@ -261,7 +368,7 @@ class LrclibLyricsTest {
                 durationMs = 180_000L,
             )
             assertTrue(alpha is LyricsState.Ready)
-            assertEquals(LyricsSyncType.LINE, (alpha as LyricsState.Ready).data.syncType)
+            assertEquals(LyricsSyncType.SYLLABLE, (alpha as LyricsState.Ready).data.syncType)
             assertEquals(1, requests.get())
             val decodedFirst = URLDecoder.decode(seenPaths[0], StandardCharsets.UTF_8.name())
             assertTrue(decodedFirst.contains("track_name=Synthetic Alpha"))

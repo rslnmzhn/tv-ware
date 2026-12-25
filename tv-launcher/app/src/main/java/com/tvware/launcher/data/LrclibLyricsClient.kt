@@ -37,6 +37,20 @@ class LrclibLyricsClient(
         val startMs: Long,
         val text: String,
         val order: Int,
+        val enhanced: List<EnhancedPiece>? = null,
+    )
+
+    private data class EnhancedSegment(
+        val text: String,
+        val startMs: Long,
+        val leadingSpace: Boolean,
+        val trailingSpace: Boolean,
+    )
+
+    private data class EnhancedPiece(
+        val text: String,
+        val startMs: Long,
+        val joinsNext: Boolean,
     )
 
     private data class ScoredCandidate(
@@ -180,7 +194,7 @@ class LrclibLyricsClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://lrclib.net"
         const val CLIENT_USER_AGENT =
-            "TVWare-LRCLIB/1.0.83 (+https://github.com/rslnmzhn/tv-ware)"
+            "TVWare-LRCLIB/1.0.85 (+https://github.com/rslnmzhn/tv-ware)"
         const val LRCLIB_ATTRIBUTION = "Текст: LRCLIB"
 
         private const val TIMEOUT_MS = 6_000
@@ -201,7 +215,7 @@ class LrclibLyricsClient(
         private val LEADING_TIME_TAG_REGEX =
             Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]""")
         private val ENHANCED_WORD_TAG_REGEX =
-            Regex("""<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>""")
+            Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>""")
 
         private fun parseRetryAfterMs(value: String?): Long? =
             value?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { it * 1_000L }
@@ -305,11 +319,18 @@ class LrclibLyricsClient(
         }
 
         private fun buildLyricsData(record: LrclibRecord, durationMs: Long): LyricsData? {
-            val syncedLines = record.syncedLyrics?.let { parseLrcLyrics(it, durationMs) }.orEmpty()
+            // Prefer the live MediaSession duration; fall back to LRCLIB's record
+            // duration so a missing metadata duration does not truncate timing.
+            val trackDurationMs = durationMs.takeIf { it > 0L } ?: record.durationMs
+            val syncedLines = record.syncedLyrics?.let { parseLrcLyrics(it, trackDurationMs) }.orEmpty()
             if (syncedLines.isNotEmpty()) {
                 return LyricsData(
                     trackId = trackId(record),
-                    syncType = LyricsSyncType.LINE,
+                    syncType = if (syncedLines.any { it.syllables.isNotEmpty() }) {
+                        LyricsSyncType.SYLLABLE
+                    } else {
+                        LyricsSyncType.LINE
+                    },
                     lines = syncedLines,
                     source = "lrclib",
                     attribution = LRCLIB_ATTRIBUTION,
@@ -336,9 +357,11 @@ class LrclibLyricsClient(
             if (record.id > 0L) "lrclib:${record.id}" else "lrclib:${record.trackName}|${record.artistName}"
 
         /**
-         * Parses standard LRC timestamps (multiple tags per line are supported),
-         * skips metadata/empty lines, strips enhanced `<mm:ss.xx>` word tags and
-         * applies the LRC `[offset:]` tag (positive offset plays lyrics earlier).
+         * Parses LRC timestamps (multiple tags per line are supported), enhanced
+         * `<mm:ss.xx>` word/syllable tags when every timed chunk is a single token,
+         * and the `[offset:]` tag (positive offset plays lyrics earlier).
+         * Standard LRC lines get estimated syllable timings for karaoke display;
+         * enhanced lines keep their exact tag times. STATIC lyrics are built separately.
          */
         internal fun parseLrcLyrics(lrc: String, durationMs: Long = 0L): List<LyricLine> {
             val offsetMs = OFFSET_TAG_REGEX.find(lrc)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
@@ -359,21 +382,94 @@ class LrclibLyricsClient(
                     .replace(WHITESPACE_REGEX, " ")
                     .trim()
                 if (text.isEmpty()) continue
+                val enhanced = if (starts.size == 1) parseEnhancedPieces(rest, text, offsetMs) else null
                 starts.forEach { start ->
-                    timed += TimedLine(start.coerceAtLeast(0L), text, order++)
+                    timed += TimedLine(start.coerceAtLeast(0L), text, order++, enhanced)
                 }
             }
             if (timed.isEmpty()) return emptyList()
             timed.sortWith(compareBy<TimedLine> { it.startMs }.thenBy { it.order })
-            val lastEndMs = maxOf(timed.last().startMs + LAST_LINE_MIN_MS, durationMs.coerceAtLeast(0L))
             return timed.mapIndexed { index, line ->
                 val nextStart = (index + 1 until timed.size)
                     .firstOrNull { timed[it].startMs > line.startMs }
                     ?.let { timed[it].startMs }
+                val endMs = (nextStart ?: lastLineEndMs(line.startMs, durationMs)).coerceAtLeast(line.startMs)
+                val syllables = line.enhanced?.let { buildExactSyllables(line.text, line.startMs, endMs, it) }
+                    ?: LyricsSyllableTiming.estimate(line.text, line.startMs, endMs)
                 LyricLine(
                     text = line.text,
                     startMs = line.startMs,
-                    endMs = (nextStart ?: lastEndMs).coerceAtLeast(line.startMs),
+                    endMs = endMs,
+                    syllables = syllables,
+                )
+            }
+        }
+
+        private fun lastLineEndMs(startMs: Long, durationMs: Long): Long =
+            if (durationMs > startMs) durationMs else startMs + LAST_LINE_MIN_MS
+
+        private fun parseEnhancedPieces(
+            rest: String,
+            normalizedText: String,
+            offsetMs: Long,
+        ): List<EnhancedPiece>? {
+            val matches = ENHANCED_WORD_TAG_REGEX.findAll(rest).toList()
+            if (matches.isEmpty()) return null
+            if (rest.substring(0, matches.first().range.first).isNotBlank()) return null
+            val segments = ArrayList<EnhancedSegment>(matches.size)
+            for ((index, match) in matches.withIndex()) {
+                val segmentEnd = matches.getOrNull(index + 1)?.range?.first ?: rest.length
+                val raw = rest.substring(match.range.last + 1, segmentEnd)
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+                segments += EnhancedSegment(
+                    text = trimmed,
+                    startMs = parseLrcTimestampMs(match) - offsetMs,
+                    leadingSpace = raw.isNotEmpty() && raw.first().isWhitespace(),
+                    trailingSpace = raw.isNotEmpty() && raw.last().isWhitespace(),
+                )
+            }
+            val pieces = segments.mapIndexed { index, segment ->
+                EnhancedPiece(
+                    text = segment.text,
+                    startMs = segment.startMs,
+                    joinsNext = index < segments.lastIndex &&
+                        !segment.trailingSpace &&
+                        !segments[index + 1].leadingSpace,
+                )
+            }
+            val rebuilt = buildString {
+                pieces.forEachIndexed { index, piece ->
+                    append(piece.text)
+                    if (!piece.joinsNext && index < pieces.lastIndex) append(' ')
+                }
+            }
+            return pieces.takeIf { rebuilt == normalizedText }
+        }
+
+        private fun buildExactSyllables(
+            text: String,
+            lineStartMs: Long,
+            lineEndMs: Long,
+            pieces: List<EnhancedPiece>,
+        ): List<LyricSyllable>? {
+            if (pieces.isEmpty() || lineEndMs < lineStartMs) return null
+            if (pieces.any { it.startMs < lineStartMs || it.startMs > lineEndMs }) return null
+            if (pieces.zipWithNext().any { (a, b) -> b.startMs < a.startMs }) return null
+            val rebuilt = buildString {
+                pieces.forEachIndexed { index, piece ->
+                    append(piece.text)
+                    if (!piece.joinsNext && index < pieces.lastIndex) append(' ')
+                }
+            }
+            if (rebuilt != text) return null
+            return pieces.mapIndexed { index, piece ->
+                val endMs = if (index < pieces.lastIndex) pieces[index + 1].startMs else lineEndMs
+                LyricSyllable(
+                    text = piece.text,
+                    isPartOfWord = piece.joinsNext,
+                    startMs = piece.startMs,
+                    endMs = endMs.coerceAtLeast(piece.startMs),
                 )
             }
         }
