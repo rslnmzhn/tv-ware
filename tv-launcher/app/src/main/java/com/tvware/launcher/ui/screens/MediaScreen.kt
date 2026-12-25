@@ -157,6 +157,8 @@ private val MediaControlsWakeKeys = setOf(
     KeyEvent.KEYCODE_NUMPAD_ENTER,
 )
 
+private const val MEDIA_SEEK_STEP_MS = 10_000L
+
 internal fun mediaControlsHideAfterMs(isVisible: Boolean, isPlaying: Boolean): Long? =
     if (isVisible && isPlaying) 5_000L else null
 
@@ -177,6 +179,7 @@ fun MediaScreen(
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    onSeekMedia: (Long) -> Unit = {},
     onToggleLyrics: () -> Unit = {},
     onOpenApp: () -> Unit,
     onScrollToApps: () -> Unit,
@@ -575,6 +578,7 @@ fun MediaScreen(
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
+                    onSeekMedia = onSeekMedia,
                     onToggleLyrics = onToggleLyrics,
                     onOpenApp = onOpenApp,
                     modifier = Modifier.padding(bottom = 64.dp),
@@ -1296,6 +1300,7 @@ private fun MediaControlsRow(
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    onSeekMedia: (Long) -> Unit,
     onToggleLyrics: () -> Unit,
     onOpenApp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1305,6 +1310,17 @@ private fun MediaControlsRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
     ) {
+        if (media.canSeek) {
+            MediaControlButton(
+                description = "Назад на 10 секунд",
+                size = 46.dp,
+                canFocus = isVisible,
+                onClick = { onSeekMedia(-MEDIA_SEEK_STEP_MS) },
+            ) { tint ->
+                SeekStepLabel(text = "−10с", tint = tint)
+            }
+        }
+
         if (media.canSkipPrevious) {
             MediaControlButton(
                 description = "Предыдущий трек",
@@ -1343,6 +1359,17 @@ private fun MediaControlsRow(
             }
         }
 
+        if (media.canSeek) {
+            MediaControlButton(
+                description = "Вперёд на 10 секунд",
+                size = 46.dp,
+                canFocus = isVisible,
+                onClick = { onSeekMedia(MEDIA_SEEK_STEP_MS) },
+            ) { tint ->
+                SeekStepLabel(text = "+10с", tint = tint)
+            }
+        }
+
         MediaControlButton(
             description = if (lyricsEnabled) "Скрыть текст песни" else "Показать текст песни",
             size = 46.dp,
@@ -1365,6 +1392,21 @@ private fun MediaControlsRow(
             OpenExternalIcon(tint = tint, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+@Composable
+private fun SeekStepLabel(text: String, tint: Color) {
+    Text(
+        text = text,
+        maxLines = 1,
+        softWrap = false,
+        style = TextStyle(
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            fontFeatureSettings = "tnum",
+        ),
+    )
 }
 
 @Composable

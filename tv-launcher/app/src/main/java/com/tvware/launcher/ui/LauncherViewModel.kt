@@ -26,12 +26,15 @@ import com.tvware.launcher.data.LyricsAnimation
 import com.tvware.launcher.data.LyricsData
 import com.tvware.launcher.data.LyricsState
 import com.tvware.launcher.data.LyricsSyncType
+import com.tvware.launcher.data.LrclibLyricsClient
 import com.tvware.launcher.data.MediaMonitorState
 import com.tvware.launcher.data.MediaScreenReducer
 import com.tvware.launcher.data.MediaScreenVisibilityState
 import com.tvware.launcher.data.MediaSessionInfo
 import com.tvware.launcher.data.NetworkStatus
 import com.tvware.launcher.data.SpicyLyricsClient
+import com.tvware.launcher.data.computePlaybackPositionMs
+import com.tvware.launcher.data.computeSeekTargetMs
 import com.tvware.launcher.data.UpdateInfo
 import com.tvware.launcher.data.shouldAutoStartHapp
 import com.tvware.launcher.web.WebAppItem
@@ -104,6 +107,37 @@ data class UpdateUiState(
     val error: String? = null,
 )
 
+enum class LyricsProvider {
+    SPICY,
+    LRCLIB,
+}
+
+internal fun selectLyricsProvider(spicyLyricsApiKey: String): LyricsProvider =
+    if (spicyLyricsApiKey.isBlank()) LyricsProvider.LRCLIB else LyricsProvider.SPICY
+
+internal data class LyricsTrackQuery(
+    val mediaId: String?,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+) {
+    fun matches(media: MediaSessionInfo): Boolean =
+        mediaId == media.mediaId &&
+            title == media.title &&
+            artist == media.artist &&
+            album == media.album &&
+            durationMs == media.durationMs
+}
+
+internal data class LyricsBinding(
+    val track: LyricsTrackQuery,
+    val state: LyricsState,
+)
+
+internal fun resolveLyricsForMedia(media: MediaSessionInfo?, binding: LyricsBinding?): LyricsState =
+    if (media != null && binding != null && binding.track.matches(media)) binding.state else LyricsState.Idle
+
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as LauncherApp
@@ -117,7 +151,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val backgroundLock = Mutex()
     private val customBgBitmap = MutableStateFlow<ImageBitmap?>(null)
     private val mediaVisibility = MutableStateFlow(MediaScreenVisibilityState())
-    private val lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
+    private val lyricsBinding = MutableStateFlow<LyricsBinding?>(null)
     private val webSettingsUrl = MutableStateFlow<String?>(null)
     private val debugMediaOverride = MutableStateFlow<Pair<MediaMonitorState, LyricsState>?>(null)
     private val updateUi = MutableStateFlow(UpdateUiState())
@@ -126,6 +160,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var downloadedApk: File? = null
     private var downloadedInfo: UpdateInfo? = null
     private val spicyLyricsClient = SpicyLyricsClient()
+    private val lrclibLyricsClient = LrclibLyricsClient()
     private val webSettingsServer = WebSettingsServer(
         scope = viewModelScope,
         handler = createWebSettingsHandler(),
@@ -260,9 +295,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             combine(
                 mediaMonitor.state,
-                lyricsState,
-            ) { media, lyrics -> media.activeMedia to lyrics }
-                .collect { (media, lyrics) -> mediaDisplay.onMedia(media, lyrics) }
+                lyricsBinding,
+            ) { media, binding ->
+                media.activeMedia to resolveLyricsForMedia(media.activeMedia, binding)
+            }.collect { (media, lyrics) -> mediaDisplay.onMedia(media, lyrics) }
         }
 
         viewModelScope.launch {
@@ -286,30 +322,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             ) { track, (enabled, apiKey) ->
                 Triple(track, enabled, apiKey)
             }.collectLatest { (track, enabled, apiKey) ->
-                if (!enabled || apiKey.isBlank() || track == null) {
-                    lyricsState.value = LyricsState.Idle
+                if (!enabled || track == null) {
+                    lyricsBinding.value = null
                     return@collectLatest
                 }
-                lyricsState.value = LyricsState.Loading
-                lyricsState.value = spicyLyricsClient.fetchLyrics(
-                    apiKey = apiKey,
-                    mediaId = track.mediaId,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    durationMs = track.durationMs,
-                )
+                lyricsBinding.value = LyricsBinding(track, LyricsState.Loading)
+                val state = when (selectLyricsProvider(apiKey)) {
+                    LyricsProvider.SPICY -> spicyLyricsClient.fetchLyrics(
+                        apiKey = apiKey,
+                        mediaId = track.mediaId,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs,
+                    )
+                    LyricsProvider.LRCLIB -> lrclibLyricsClient.fetchLyrics(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationMs = track.durationMs,
+                    )
+                }
+                lyricsBinding.value = LyricsBinding(track, state)
             }
         }
     }
-
-    private data class LyricsTrackQuery(
-        val mediaId: String?,
-        val title: String,
-        val artist: String,
-        val album: String,
-        val durationMs: Long,
-    )
 
     fun startWebSettingsServer() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -564,6 +601,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         mediaMonitor.skipToNext()
+    }
+
+    fun seekMediaBy(deltaMs: Long) {
+        mediaVisibility.update { MediaScreenReducer.onUserMediaControl(it) }
+        val now = SystemClock.elapsedRealtime()
+        val debug = debugMediaOverride.value
+        if (debug != null) {
+            val active = debug.first.activeMedia ?: return
+            val current = computePlaybackPositionMs(
+                positionMs = active.positionMs,
+                durationMs = active.durationMs,
+                playbackSpeed = active.playbackSpeed,
+                lastUpdateElapsedMs = active.positionUpdateTimeMs,
+                nowElapsedMs = now,
+                isPlaying = active.isPlaying,
+            )
+            val target = computeSeekTargetMs(current, deltaMs, active.durationMs)
+            debugMediaOverride.value = debug.first.copy(
+                activeMedia = active.copy(positionMs = target, positionUpdateTimeMs = now),
+            ) to debug.second
+            return
+        }
+        val active = mediaMonitor.state.value.activeMedia ?: return
+        val current = computePlaybackPositionMs(
+            positionMs = active.positionMs,
+            durationMs = active.durationMs,
+            playbackSpeed = active.playbackSpeed,
+            lastUpdateElapsedMs = active.positionUpdateTimeMs,
+            nowElapsedMs = now,
+            isPlaying = active.isPlaying,
+        )
+        mediaMonitor.seekTo(computeSeekTargetMs(current, deltaMs, active.durationMs))
     }
 
     fun markMediaInteraction() {

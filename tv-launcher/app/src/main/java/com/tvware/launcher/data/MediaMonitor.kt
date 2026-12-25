@@ -170,6 +170,16 @@ class MediaMonitor(
         }
     }
 
+    fun seekTo(positionMs: Long) {
+        runOnMain {
+            val controller = findActiveController() ?: return@runOnMain
+            val actions = controller.playbackState?.actions ?: 0L
+            if ((actions and PlaybackState.ACTION_SEEK_TO) == 0L) return@runOnMain
+            val durationMs = _state.value.activeMedia?.durationMs ?: 0L
+            controller.transportControls.seekTo(computeSeekTargetMs(positionMs, 0L, durationMs))
+        }
+    }
+
     fun skipToNext() {
         runOnMain {
             val controller = findActiveController() ?: return@runOnMain
@@ -413,6 +423,7 @@ class MediaMonitor(
         val canSkipNext = (actions and (
             PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_FAST_FORWARD
             )) != 0L
+        val canSeek = (actions and PlaybackState.ACTION_SEEK_TO) != 0L
 
         // DISPLAY_ICON может содержать логотип плеера, а не обложку.
         val (embeddedBitmap, artworkUri) = selectMediaArtwork(
@@ -477,6 +488,7 @@ class MediaMonitor(
             artwork = displayArtwork,
             artworkKey = artworkKey,
             mediaId = trackKey.mediaId,
+            canSeek = canSeek,
         )
     }
 

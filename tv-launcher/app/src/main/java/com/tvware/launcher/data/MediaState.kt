@@ -25,6 +25,7 @@ data class MediaSessionInfo(
     val artwork: ImageBitmap? = null,
     val artworkKey: String? = null,
     val mediaId: String? = null,
+    val canSeek: Boolean = false,
 )
 
 @Immutable
@@ -88,6 +89,11 @@ fun computePlaybackPositionMs(
         safePos
     }
     return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
+}
+
+fun computeSeekTargetMs(currentMs: Long, deltaMs: Long, durationMs: Long): Long {
+    val raw = (currentMs.coerceAtLeast(0L) + deltaMs).coerceAtLeast(0L)
+    return if (durationMs > 0L) raw.coerceAtMost(durationMs) else raw
 }
 
 fun isSameMediaTrack(a: MediaSessionInfo, b: MediaSessionInfo): Boolean =

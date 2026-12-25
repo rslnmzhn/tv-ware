@@ -6,7 +6,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val keystorePropsFile = rootProject.file("keystore.properties")
+val externalKeystorePropsFile = System.getenv("TVWARE_KEYSTORE_PROPERTIES")
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?.let(::file)
+require(externalKeystorePropsFile == null || externalKeystorePropsFile.exists()) {
+    "TVWARE_KEYSTORE_PROPERTIES points to a missing file"
+}
+val keystorePropsFile = externalKeystorePropsFile ?: rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use(::load)
@@ -34,11 +41,14 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tvware.launcher"
+        // Parallel fork build: installs next to upstream com.tvware.launcher.
+        applicationId = "com.rslnmzhn.tvware.lrclib"
         minSdk = 31
         targetSdk = 35
         versionCode = (releaseBuildNumber ?: 0) + 1
         versionName = "1.0.${releaseBuildNumber ?: 0}"
+        versionNameSuffix = "-lrclib"
+        buildConfigField("boolean", "SELF_UPDATE_ENABLED", "false")
     }
 
     signingConfigs {
@@ -76,7 +86,7 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = false
+        buildConfig = true
     }
 
     packaging {

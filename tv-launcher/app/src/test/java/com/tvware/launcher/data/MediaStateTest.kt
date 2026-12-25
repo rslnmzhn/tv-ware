@@ -333,6 +333,14 @@ class MediaStateTest {
         assertFalse(disabled.isVisible)
     }
 
+    @Test
+    fun computeSeekTargetClampsToTrackBounds() {
+        assertEquals(35_000L, computeSeekTargetMs(25_000L, 10_000L, 180_000L))
+        assertEquals(0L, computeSeekTargetMs(4_000L, -10_000L, 180_000L))
+        assertEquals(180_000L, computeSeekTargetMs(175_000L, 10_000L, 180_000L))
+        assertEquals(185_000L, computeSeekTargetMs(175_000L, 10_000L, 0L))
+    }
+
     private fun mediaInfo(
         title: String = "Track",
         sessionKey: String = "session",

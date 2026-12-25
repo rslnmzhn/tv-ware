@@ -138,11 +138,12 @@ internal fun buildWebSettingsHtml(): String = """
     </section>
 
     <section class="card">
-      <h2>Тексты песен (Spicy Lyrics)</h2>
+      <h2>Тексты песен (LRCLIB / Spicy Lyrics)</h2>
       <div class="row">
         <button type="button" data-lyrics="true">Включены</button>
         <button type="button" data-lyrics="false">Выключены</button>
       </div>
+      <p class="hint">Без ключа текст автоматически ищется в LRCLIB по метаданным трека. Если задать ключ Spicy Lyrics, используется он.</p>
       <div class="row">
         <button type="button" data-lyrics-anim="KARAOKE">Караоке</button>
         <button type="button" data-lyrics-anim="APPLE">Apple Music</button>
@@ -248,8 +249,8 @@ internal fun buildWebSettingsHtml(): String = """
       document.getElementById('crossfadeInput').value = state.spotifyCrossfadeSeconds ?? 0;
       document.getElementById('clearKeyBtn').style.display = state.hasSpicyLyricsKey ? '' : 'none';
       document.getElementById('spicyKeyHint').textContent = state.hasSpicyLyricsKey
-        ? ('Ключ сохранён (' + (state.spicyLyricsKeyHint || 'активен') + ')')
-        : 'Ключ не задан. Получите его на developers.spicylyrics.org.';
+        ? ('Ключ сохранён (' + (state.spicyLyricsKeyHint || 'активен') + '). Используется Spicy Lyrics.')
+        : 'Ключ не задан — используется автоматический поиск LRCLIB. Ключ Spicy Lyrics можно получить на developers.spicylyrics.org.';
 
       document.querySelectorAll('[data-happ]').forEach(btn => {
         btn.classList.toggle('active', (btn.dataset.happ === 'true') === state.autoStartHapp);

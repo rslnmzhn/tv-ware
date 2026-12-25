@@ -195,9 +195,13 @@ fun SettingsScreen(
                             active = uiState.mediaState.hasAccess,
                         )
                         StatusLine(
-                            label = "Spicy Lyrics:",
-                            value = if (uiState.hasSpicyLyricsKey) "ключ задан" else "ключ не задан",
-                            active = uiState.hasSpicyLyricsKey,
+                            label = "Тексты песен:",
+                            value = when {
+                                uiState.hasSpicyLyricsKey -> "Spicy Lyrics (ключ задан)"
+                                uiState.lyricsEnabled -> "LRCLIB (автопоиск)"
+                                else -> "выключены"
+                            },
+                            active = uiState.lyricsEnabled,
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
+import com.tvware.launcher.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -59,18 +60,21 @@ class LauncherUpdater(context: Context) {
         appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
     }.getOrNull().orEmpty()
 
-    suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
-        val connection = open(RELEASES_URL).apply {
-            setRequestProperty("Accept", "application/vnd.github+json")
-        }
-        try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IOException("GitHub API returned ${connection.responseCode}")
+    suspend fun checkForUpdate(): UpdateInfo? {
+        if (!BuildConfig.SELF_UPDATE_ENABLED) return null
+        return withContext(Dispatchers.IO) {
+            val connection = open(RELEASES_URL).apply {
+                setRequestProperty("Accept", "application/vnd.github+json")
             }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            selectUpdate(installedVersionName(), body)
-        } finally {
-            connection.disconnect()
+            try {
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    throw IOException("GitHub API returned ${connection.responseCode}")
+                }
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                selectUpdate(installedVersionName(), body)
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
