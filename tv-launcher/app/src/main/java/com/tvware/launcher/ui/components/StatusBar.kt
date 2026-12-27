@@ -49,12 +49,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.MediaSessionInfo
 import com.tvware.launcher.data.NetworkStatus
+import com.tvware.launcher.data.formatSleepRemaining
 import com.tvware.launcher.ui.theme.LauncherColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -74,8 +77,11 @@ fun StatusBar(
     onUpdatesClick: () -> Unit = {},
     onMediaClick: () -> Unit = {},
     onUpFromStatusBar: () -> Unit = {},
+    onSleepTimerClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as LauncherApp
+    val sleepTimerState by app.sleepTimer.state.collectAsStateWithLifecycle()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     DisposableEffect(context) {
@@ -151,8 +157,21 @@ fun StatusBar(
                     onClick = onMediaClick,
                 )
             }
+            if (sleepTimerState.active) {
+                SleepTimerChip(
+                    text = "Сон ${formatSleepRemaining(sleepTimerState.remainingMs)}",
+                    onClick = onSleepTimerClick,
+                )
+            }
             NetworkStatusIndicator(networkStatus = networkStatus)
             VpnStatusButton(isVpnActive = networkStatus.isVpnActive, onClick = onVpnClick)
+            StatusIconButton(
+                description = "Таймер сна",
+                highlight = sleepTimerState.active,
+                onClick = onSleepTimerClick,
+            ) { tint ->
+                SleepTimerIcon(tint = tint, modifier = Modifier.size(18.dp))
+            }
             StatusIconButton(
                 description = "Обновления",
                 highlight = hasUpdate,
@@ -227,6 +246,81 @@ private fun NowPlayingChip(
                 ),
             )
         }
+    }
+}
+
+@Composable
+private fun SleepTimerChip(
+    text: String,
+    onClick: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    val textColor = if (isFocused) LauncherColors.FocusContent else LauncherColors.TextPrimary
+    val iconTint = if (isFocused) LauncherColors.FocusContent else LauncherColors.Accent
+
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = LauncherColors.SurfaceCard,
+            focusedContainerColor = LauncherColors.FocusSurface,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f, pressedScale = 0.98f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, LauncherColors.BorderSubtle), shape = shape),
+            focusedBorder = Border.None,
+        ),
+        modifier = Modifier
+            .height(36.dp)
+            .onFocusChanged { isFocused = it.isFocused },
+    ) {
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SleepTimerIcon(tint = iconTint, modifier = Modifier.size(16.dp))
+            Text(
+                text = text,
+                maxLines = 1,
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textColor,
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.11f
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        val radius = size.minDimension * 0.42f
+        drawCircle(color = tint, radius = radius, center = center, style = Stroke(stroke))
+        drawLine(
+            color = tint,
+            start = center,
+            end = Offset(center.x, center.y - radius * 0.62f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = center,
+            end = Offset(center.x + radius * 0.48f, center.y),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }
 

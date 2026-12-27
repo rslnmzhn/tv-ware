@@ -157,6 +157,20 @@ class MediaMonitor(
         }
     }
 
+    /** Used only by the user-enabled sleep timer when it expires; never changes volume. */
+    fun pauseActivePlaybackForSleep(): Boolean {
+        val controller = findActiveController() ?: return false
+        val playbackState = controller.playbackState ?: return false
+        if (!isPlaybackActiveState(playbackState.state)) return false
+        val actions = playbackState.actions
+        when {
+            (actions and PlaybackState.ACTION_PAUSE) != 0L -> controller.transportControls.pause()
+            (actions and PlaybackState.ACTION_PLAY_PAUSE) != 0L -> dispatchPlayPauseKey(controller)
+            else -> controller.transportControls.pause()
+        }
+        return true
+    }
+
     fun skipToPrevious() {
         runOnMain {
             val controller = findActiveController() ?: return@runOnMain

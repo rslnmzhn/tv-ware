@@ -7,6 +7,7 @@ import com.tvware.launcher.data.LauncherPreferences
 import com.tvware.launcher.data.LauncherUpdater
 import com.tvware.launcher.data.MediaMonitor
 import com.tvware.launcher.data.NetworkMonitor
+import com.tvware.launcher.data.SleepTimerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +21,7 @@ class LauncherApp : Application() {
     val appRepository: AppRepository by lazy { AppRepository(this, iconCache, appScope) }
     val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(this) }
     val mediaMonitor: MediaMonitor by lazy { MediaMonitor(this, appScope) }
+    val sleepTimer: SleepTimerController by lazy { SleepTimerController(this) }
     val launcherUpdater: LauncherUpdater by lazy { LauncherUpdater(this) }
 
     @Volatile
@@ -32,5 +34,7 @@ class LauncherApp : Application() {
         appRepository.start()
         networkMonitor.start()
         mediaMonitor.start()
+        // Restore a persisted sleep timer and reschedule its alarms if the process restarted.
+        sleepTimer
     }
 }

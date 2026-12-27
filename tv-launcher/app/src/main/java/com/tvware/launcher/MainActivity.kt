@@ -39,6 +39,8 @@ import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.WallpaperVideoHost
 import com.tvware.launcher.ui.screens.HomeScreen
 import com.tvware.launcher.ui.screens.SettingsScreen
+import com.tvware.launcher.ui.screens.SleepTimerScreen
+import com.tvware.launcher.ui.screens.SleepTimerWarningHost
 import com.tvware.launcher.ui.screens.UpdateScreen
 import com.tvware.launcher.ui.theme.TvLauncherTheme
 import java.io.File
@@ -86,11 +88,13 @@ class MainActivity : ComponentActivity() {
                         }
                 var settings by remember { mutableStateOf(false) }
                 var updates by remember { mutableStateOf(false) }
+                var sleepTimerOpen by remember { mutableStateOf(false) }
                 var menu by remember { mutableStateOf<TileMenu?>(null) }
-                isOverlayOpen = settings || updates
+                isOverlayOpen = settings || updates || sleepTimerOpen
                 closeOverlays = {
                     settings = false
                     updates = false
+                    sleepTimerOpen = false
                     menu = null
                 }
                 LaunchedEffect(state.showMediaScreen) {
@@ -98,7 +102,7 @@ class MainActivity : ComponentActivity() {
                         menu = null
                     }
                 }
-                val keepScreenOn = state.showMediaScreen && !settings && !updates
+                val keepScreenOn = state.showMediaScreen && !settings && !updates && !sleepTimerOpen
                 DisposableEffect(keepScreenOn) {
                     if (keepScreenOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -114,7 +118,7 @@ class MainActivity : ComponentActivity() {
                         model.startWebSettingsServer()
                     }
                 }
-                BackHandler(enabled = !settings && !updates && menu == null && !state.showMediaScreen) {}
+                BackHandler(enabled = !settings && !updates && !sleepTimerOpen && menu == null && !state.showMediaScreen) {}
                 if (settings) {
                     SettingsScreen(
                         uiState = state,
@@ -144,6 +148,12 @@ class MainActivity : ComponentActivity() {
                         onInstall = model::installUpdate,
                         onBack = { updates = false },
                     )
+                } else if (sleepTimerOpen) {
+                    SleepTimerScreen(
+                        uiState = state,
+                        sleepTimer = (application as LauncherApp).sleepTimer,
+                        onBack = { sleepTimerOpen = false },
+                    )
                 } else {
                     HomeScreen(
                         uiState = state,
@@ -155,6 +165,7 @@ class MainActivity : ComponentActivity() {
                         onLauncherSettingsClick = { settings = true },
                         onSystemSettingsClick = { openSettings(Intent(Settings.ACTION_SETTINGS)) },
                         onUpdatesClick = { updates = true },
+                        onSleepTimerClick = { sleepTimerOpen = true },
                         hasUpdate = update.available != null,
                         onDismissMediaScreen = model::dismissMediaScreen,
                         onOpenMediaScreen = model::openMediaScreen,
@@ -187,6 +198,9 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { menu = null },
                     )
                 }
+                if (!sleepTimerOpen) {
+                    SleepTimerWarningHost(controller = (application as LauncherApp).sleepTimer)
+                }
                     }
                 }
             }
@@ -196,6 +210,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        (application as LauncherApp).sleepTimer.refreshStatus()
         model.onLauncherResumed(allowAutoShow = !isOverlayOpen)
     }
 
