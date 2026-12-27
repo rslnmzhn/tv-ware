@@ -26,7 +26,6 @@ import com.tvware.launcher.data.BackgroundMediaKind
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LauncherSettings
 import com.tvware.launcher.data.MediaMonitorState
-import com.tvware.launcher.data.NetworkStatus
 import com.tvware.launcher.data.detectBackgroundMediaKind
 import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.WallpaperVideoHost
@@ -69,9 +68,6 @@ class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryO
                 TvLauncherTheme {
                     val mediaState by app.mediaMonitor.state.collectAsStateWithLifecycle(
                         initialValue = MediaMonitorState(),
-                    )
-                    val networkStatus by app.networkMonitor.status.collectAsStateWithLifecycle(
-                        initialValue = NetworkStatus(),
                     )
                     val settings by app.preferences.settingsFlow.collectAsStateWithLifecycle(
                         initialValue = LauncherSettings(),
@@ -122,7 +118,6 @@ class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryO
                             }
                             IdleDreamScreen(
                                 media = mediaState.activeMedia,
-                                networkStatus = networkStatus,
                                 backgroundMode = settings.backgroundMode,
                                 customBackgroundBitmap = background.second,
                                 backgroundBlurPercent = settings.backgroundBlurPercent,

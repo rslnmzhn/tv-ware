@@ -1,7 +1,6 @@
 package com.tvware.launcher.data
 
 import com.tvware.launcher.ui.screens.idleDriftOffset
-import com.tvware.launcher.ui.screens.shouldShowDreamMedia
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -20,7 +19,7 @@ class IdleDreamTest {
     }
 
     @Test
-    fun dreamMediaShowsOnlyForPlayingOrPausedSession() {
+    fun dreamSpectrumShowsOnlyWhileMediaIsPlaying() {
         val base = MediaSessionInfo(
             sessionKey = "s1",
             packageName = "com.spotify.tv.android",
@@ -38,9 +37,9 @@ class IdleDreamTest {
             canSkipPrevious = true,
             canSkipNext = true,
         )
-        assertFalse(shouldShowDreamMedia(null))
-        assertFalse(shouldShowDreamMedia(base))
-        assertTrue(shouldShowDreamMedia(base.copy(isPlaying = true)))
-        assertTrue(shouldShowDreamMedia(base.copy(isPaused = true)))
+        assertFalse(shouldShowDreamSpectrum(null))
+        assertFalse(shouldShowDreamSpectrum(base))
+        assertFalse(shouldShowDreamSpectrum(base.copy(isPaused = true)))
+        assertTrue(shouldShowDreamSpectrum(base.copy(isPlaying = true)))
     }
 }
