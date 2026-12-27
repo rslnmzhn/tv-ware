@@ -160,6 +160,9 @@ private val MediaControlsWakeKeys = setOf(
 )
 
 private const val MEDIA_SEEK_STEP_MS = 10_000L
+private val MediaSpectrumHeight = 104.dp
+private val MediaControlsBottomInset = 136.dp
+private val MediaControlsGradientHeight = 232.dp
 
 internal fun lyricsFooterLabel(lyrics: LyricsData): String? {
     val parts = buildList {
@@ -325,7 +328,7 @@ fun MediaScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 48.dp, vertical = 32.dp),
+                .padding(start = 48.dp, top = 32.dp, end = 48.dp, bottom = MediaSpectrumHeight),
         ) {
             MediaChromeSlot(visible = controlsVisible, height = 44.dp) {
                 MediaTopBar(
@@ -354,7 +357,7 @@ fun MediaScreen(
                     ) {
                         Column(
                             modifier = Modifier
-                                .weight(0.30f)
+                                .weight(0.25f)
                                 .animateContentSize(tween(durationMillis = 300, easing = FastOutSlowInEasing)),
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -574,7 +577,7 @@ fun MediaScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(MediaControlsGradientHeight)
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
@@ -595,7 +598,7 @@ fun MediaScreen(
                     onSeekMedia = onSeekMedia,
                     onToggleLyrics = onToggleLyrics,
                     onOpenApp = onOpenApp,
-                    modifier = Modifier.padding(bottom = 64.dp),
+                    modifier = Modifier.padding(bottom = MediaControlsBottomInset),
                 )
             }
         }
@@ -605,9 +608,8 @@ fun MediaScreen(
             active = isVisible && media.isPlaying,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 2.dp)
-                .width(720.dp)
-                .height(32.dp),
+                .fillMaxWidth()
+                .height(MediaSpectrumHeight),
         )
     }
 }

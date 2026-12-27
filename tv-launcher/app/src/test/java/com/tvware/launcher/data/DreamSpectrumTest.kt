@@ -41,9 +41,9 @@ class DreamSpectrumTest {
                 ln(SPECTRUM_MAX_FREQ_HZ / SPECTRUM_MIN_FREQ_HZ) * barCount
             ).toInt().coerceIn(0, barCount - 1)
         assertEquals(barCount, bars.size)
-        assertTrue(bars[expectedBar] > 0.7f)
+        assertTrue(bars[expectedBar] > 0.35f)
         assertEquals(bars.maxOrNull(), bars[expectedBar])
-        assertEquals(1, bars.count { it > 0f })
+        assertTrue(bars.count { it > 0f } in 1..2)
     }
 
     @Test
@@ -102,7 +102,7 @@ class DreamSpectrumTest {
     fun litSegmentsAreWholeCountsWithoutEmptyBlocks() {
         assertEquals(0, spectrumLitSegments(0f))
         assertEquals(0, spectrumLitSegments(-0.5f))
-        assertEquals(0, spectrumLitSegments(0.19f, 5))
+        assertEquals(0, spectrumLitSegments(0.05f, 5))
         assertEquals(1, spectrumLitSegments(0.2f, 5))
         assertEquals(3, spectrumLitSegments(0.65f, 5))
         assertEquals(5, spectrumLitSegments(1f, 5))
@@ -115,6 +115,26 @@ class DreamSpectrumTest {
             previous = lit
         }
         assertEquals(SPECTRUM_SEGMENT_LEVELS, previous)
+        assertEquals(16, SPECTRUM_SEGMENT_LEVELS)
+        assertEquals(16, spectrumLitSegments(1f, SPECTRUM_SEGMENT_LEVELS))
+        assertTrue(spectrumLitSegments(shapeSpectrumLevel(0.7f), SPECTRUM_SEGMENT_LEVELS) > 5)
+        assertTrue(spectrumLitSegments(shapeSpectrumLevel(0.7f), SPECTRUM_SEGMENT_LEVELS) < 16)
+    }
+
+    @Test
+    fun dynamicsLeaveHeadroomForPeaksAndReachSixteenSegments() {
+        assertEquals(0f, shapeSpectrumLevel(0f), 0.0001f)
+        assertEquals(1f, shapeSpectrumLevel(1f), 0.0001f)
+        assertTrue(shapeSpectrumLevel(0.5f) < 0.45f)
+        assertTrue(shapeSpectrumLevel(0.85f) in 0.65f..0.9f)
+        var previous = -1f
+        for (step in 0..100) {
+            val level = shapeSpectrumLevel(step / 100f)
+            assertTrue(level in 0f..1f)
+            assertTrue(level >= previous)
+            previous = level
+        }
+        assertEquals(16, spectrumLitSegments(shapeSpectrumLevel(1f), SPECTRUM_SEGMENT_LEVELS))
     }
 
     @Test
@@ -126,7 +146,7 @@ class DreamSpectrumTest {
         val bin = (1000f * captureSize / sampleRateHz).roundToInt()
         fft[bin * 2] = 100
         fillSpectrumBars(fft, out, sampleRateMilliHz)
-        assertTrue(out.any { it > 0.7f })
+        assertTrue(out.any { it > 0.3f })
         assertTrue(out.all { it in 0f..1f })
     }
 }

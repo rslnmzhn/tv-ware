@@ -7,13 +7,23 @@ import kotlin.math.roundToInt
 
 internal const val SPECTRUM_BAR_COUNT = 48
 internal const val SPECTRUM_MIN_FREQ_HZ = 40f
-internal const val SPECTRUM_MAX_FREQ_HZ = 16_000f
-internal const val SPECTRUM_SEGMENT_LEVELS = 5
-internal const val SPECTRUM_ATTACK_TAU_SECONDS = 0.035f
-internal const val SPECTRUM_RELEASE_TAU_SECONDS = 0.180f
+internal const val SPECTRUM_MAX_FREQ_HZ = 8_000f
+internal const val SPECTRUM_SEGMENT_LEVELS = 16
+internal const val SPECTRUM_ATTACK_TAU_SECONDS = 0.030f
+internal const val SPECTRUM_RELEASE_TAU_SECONDS = 0.200f
+internal const val SPECTRUM_GAMMA = 1.18f
+private const val FFT_MAX_MAGNITUDE = 181f // hypot(-128, -128)
 
 internal fun shouldShowDreamSpectrum(media: MediaSessionInfo?): Boolean =
     media?.isPlaying == true
+
+/**
+ * Maps a raw 8-bit complex bin to a 0..1 visual level. Values are normalized against
+ * the full 8-bit complex range (not clamped at 128) and shaped with a gamma curve so
+ * ordinary levels stay below the ceiling and leave headroom for strong peaks.
+ */
+internal fun shapeSpectrumLevel(rawNormalized: Float): Float =
+    rawNormalized.coerceIn(0f, 1f).pow(SPECTRUM_GAMMA)
 
 /**
  * Maps the 8-bit complex FFT from android.media.audiofx.Visualizer (capture size n)
@@ -63,8 +73,9 @@ internal fun fillSpectrumBars(
             // FFT layout: bytes 0/1 are DC/Nyquist; complex bins k start at 2k.
             val real = fft[bin * 2].toFloat()
             val imag = fft[bin * 2 + 1].toFloat()
-            val magnitude = (hypot(real, imag) / 128f).coerceIn(0f, 1f)
-            if (magnitude > peak) peak = magnitude
+            val magnitude = hypot(real, imag) / FFT_MAX_MAGNITUDE
+            val level = shapeSpectrumLevel(magnitude)
+            if (level > peak) peak = level
         }
         out[bar] = peak
     }
@@ -88,5 +99,5 @@ internal fun advanceSpectrumBar(
 /** Number of full square segments lit for a 0..1 level; empty segments are not drawn. */
 internal fun spectrumLitSegments(level: Float, levels: Int = SPECTRUM_SEGMENT_LEVELS): Int {
     if (levels <= 0 || level <= 0f) return 0
-    return (level.coerceIn(0f, 1f) * levels).toInt().coerceIn(0, levels)
+    return (level.coerceIn(0f, 1f) * levels).roundToInt().coerceIn(0, levels)
 }

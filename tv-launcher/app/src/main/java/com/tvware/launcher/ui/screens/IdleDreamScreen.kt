@@ -11,8 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,6 +53,7 @@ import kotlin.math.sin
 
 private const val DriftPeriodSteps = 12
 private const val DriftIntervalMs = 30_000L
+private val DreamSpectrumHeight = 140.dp
 
 internal fun idleDriftOffset(step: Int): Pair<Float, Float> {
     val angle = 2.0 * PI * (step.mod(DriftPeriodSteps)) / DriftPeriodSteps
@@ -184,10 +185,9 @@ fun IdleDreamScreen(
         }
         Box(
             modifier = Modifier
-                .align(Alignment.Center)
-                .offset(y = 140.dp)
-                .width(720.dp)
-                .height(88.dp),
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(DreamSpectrumHeight),
             contentAlignment = Alignment.Center,
         ) {
             SpectrumVisualizer(

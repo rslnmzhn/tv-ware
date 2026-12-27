@@ -146,25 +146,41 @@ internal object DreamSpectrumCapture {
 
     fun draw(scope: DrawScope) {
         if (!available) return
-        val columns = SPECTRUM_BAR_COUNT
         val levels = SPECTRUM_SEGMENT_LEVELS
-        if (scope.size.width <= 0f || scope.size.height <= 0f) return
-        val unitsX = columns + (columns - 1) * GAP_RATIO
-        val unitsY = levels + (levels - 1) * GAP_RATIO
-        val unit = min(scope.size.width / unitsX, scope.size.height / unitsY)
-        if (unit <= 0f) return
-        val gap = unit * GAP_RATIO
-        val segment = unit - gap
-        val totalWidth = columns * unit - gap
-        val totalHeight = levels * unit - gap
-        val originX = (scope.size.width - totalWidth) * 0.5f
-        val originY = scope.size.height - totalHeight
+        val width = scope.size.width
+        val height = scope.size.height
+        if (width <= 0f || height <= 0f) return
+        // 16 square rows fill the height exactly; columns fill the full width edge to edge.
+        val unit = height / (levels - GAP_RATIO)
+        val segment = unit * (1f - GAP_RATIO)
+        val verticalGap = unit * GAP_RATIO
+        if (segment <= 0f) return
+        val columns = ((width + verticalGap) / (segment + verticalGap)).toInt().coerceAtLeast(1)
+        val horizontalGap = if (columns > 1) {
+            ((width - columns * segment) / (columns - 1)).coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        val maxIndex = SPECTRUM_BAR_COUNT - 1
+        val positionScale = if (columns > 1) maxIndex.toFloat() / (columns - 1) else 0f
         for (column in 0 until columns) {
-            val lit = spectrumLitSegments(currentBars[column], levels)
+            // Stretch/interpolate the 48 real FFT bars across all columns, low to high,
+            // without mirroring or repeating any band.
+            val position = column * positionScale
+            val lower = position.toInt()
+            val level = if (lower >= maxIndex) {
+                currentBars[maxIndex]
+            } else {
+                val fraction = position - lower
+                val a = currentBars[lower]
+                val b = currentBars[lower + 1]
+                a + (b - a) * fraction
+            }
+            val lit = spectrumLitSegments(level, levels)
             if (lit <= 0) continue
-            val x = originX + column * unit
+            val x = column * (segment + horizontalGap)
             for (segmentIndex in 0 until lit) {
-                val bottom = originY + totalHeight - segmentIndex * unit
+                val bottom = height - segmentIndex * (segment + verticalGap)
                 val top = bottom - segment
                 scope.drawRect(
                     color = Color.White,
@@ -226,6 +242,9 @@ private class DreamSpectrumSession(
     private val onUnavailable: () -> Unit,
 ) : Visualizer.OnDataCaptureListener {
     private val fftBars = FloatArray(SPECTRUM_BAR_COUNT)
+    private val levelHistogram = IntArray(SPECTRUM_SEGMENT_LEVELS + 1)
+    private var fftFrames = 0
+    private var maxLitSegments = 0
     private var visualizer: Visualizer? = null
     private var captureRate = 1_000
     @Volatile
@@ -282,6 +301,30 @@ private class DreamSpectrumSession(
                 Log.i(TAG, "FFT signal detected: bars=$nonZero/${SPECTRUM_BAR_COUNT} peak=$roundedPeak")
             }
         }
+        if (fftFrames < LEVEL_LOG_FRAMES) {
+            for (bar in fftBars) {
+                val lit = spectrumLitSegments(bar)
+                levelHistogram[lit]++
+                if (lit > maxLitSegments) maxLitSegments = lit
+            }
+            fftFrames++
+            if (fftFrames == LEVEL_LOG_FRAMES) {
+                val total = LEVEL_LOG_FRAMES * SPECTRUM_BAR_COUNT
+                var acc = 0
+                var median = 0
+                var aboveFive = 0
+                for (segments in 0..SPECTRUM_SEGMENT_LEVELS) {
+                    acc += levelHistogram[segments]
+                    if (median == 0 && acc * 2 >= total) median = segments
+                    if (segments > 5) aboveFive += levelHistogram[segments]
+                }
+                Log.i(
+                    TAG,
+                    "FFT levels: frames=$fftFrames medianSegments=$median maxSegments=$maxLitSegments " +
+                        "above5=${aboveFive * 100 / total}% histogram=${levelHistogram.joinToString(",")}",
+                )
+            }
+        }
         onFftTarget(fftBars)
     }
 
@@ -300,5 +343,6 @@ private class DreamSpectrumSession(
 
     private companion object {
         const val TAG = "DreamSpectrum"
+        const val LEVEL_LOG_FRAMES = 100
     }
 }
