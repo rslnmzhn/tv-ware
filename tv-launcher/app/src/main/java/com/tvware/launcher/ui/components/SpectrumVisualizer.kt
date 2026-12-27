@@ -4,44 +4,59 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.audiofx.Visualizer
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
+import android.view.Choreographer
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tvware.launcher.data.SPECTRUM_ATTACK_TAU_SECONDS
 import com.tvware.launcher.data.SPECTRUM_BAR_COUNT
-import com.tvware.launcher.data.SPECTRUM_DECAY
-import com.tvware.launcher.data.fftToSpectrumBars
-import com.tvware.launcher.data.nextSpectrumFrame
-import com.tvware.launcher.ui.theme.LauncherColors
+import com.tvware.launcher.data.SPECTRUM_RELEASE_TAU_SECONDS
+import com.tvware.launcher.data.SPECTRUM_SEGMENT_LEVELS
+import com.tvware.launcher.data.advanceSpectrumBar
+import com.tvware.launcher.data.fillSpectrumBars
+import com.tvware.launcher.data.spectrumLitSegments
+import com.tvware.launcher.data.spectrumSmoothingAlpha
+import kotlin.math.min
 
 /**
- * Single output-mix capture shared by the music screen and the dream screensaver.
- * Multiple active visualizers subscribe to the same Visualizer instance, so there is
- * never more than one FFT capture and no duplicate/conflicting audio effect.
+ * One output-mix capture and one vsync render loop shared by the music screen and dream.
+ * FFT frames only update the target; smoothing runs per Choreographer frame, and Canvas
+ * observes frameTick in its draw lambda so only the spectrum layer invalidates.
  */
 internal object DreamSpectrumCapture {
+    private const val GAP_RATIO = 0.22f
     private val owners = LinkedHashSet<Any>()
+    private val targetLock = Any()
+    private val targetBars = FloatArray(SPECTRUM_BAR_COUNT)
+    private val currentBars = FloatArray(SPECTRUM_BAR_COUNT)
     private var session: DreamSpectrumSession? = null
-    private val _bars = mutableStateOf(FloatArray(SPECTRUM_BAR_COUNT))
-    val bars: State<FloatArray> get() = _bars
-    private val _available = mutableStateOf(false)
-    val available: State<Boolean> get() = _available
+    private var choreographer: Choreographer? = null
+    private var frameScheduled = false
+    private var lastFrameNanos = 0L
+    @Volatile
+    private var available = false
+
+    /** Read only inside Canvas draw lambdas; changes invalidate draw without recomposition. */
+    val frameTick = mutableIntStateOf(0)
+
+    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        onFrame(frameTimeNanos)
+    }
 
     fun acquire(owner: Any, context: Context) {
         if (!owners.add(owner)) return
@@ -54,23 +69,110 @@ internal object DreamSpectrumCapture {
     }
 
     private fun start(appContext: Context) {
-        _available.value = false
-        _bars.value = FloatArray(SPECTRUM_BAR_COUNT)
+        available = false
+        targetBars.fill(0f)
+        currentBars.fill(0f)
+        lastFrameNanos = 0L
+        frameScheduled = false
         val newSession = DreamSpectrumSession(
             appContext = appContext,
-            onBars = { _bars.value = it },
-            onAvailable = { _available.value = true },
-            onUnavailable = { _available.value = false },
+            onFftTarget = { bars -> publishTarget(bars) },
+            onAvailable = { onSessionAvailable() },
+            onUnavailable = { available = false },
         )
         session = newSession
         newSession.start()
     }
 
+    private fun onSessionAvailable() {
+        if (owners.isEmpty()) return
+        available = true
+        choreographer = Choreographer.getInstance()
+        lastFrameNanos = 0L
+        scheduleFrame()
+    }
+
+    private fun publishTarget(bars: FloatArray) {
+        synchronized(targetLock) {
+            System.arraycopy(bars, 0, targetBars, 0, min(bars.size, targetBars.size))
+        }
+    }
+
+    private fun scheduleFrame() {
+        if (frameScheduled || owners.isEmpty() || !available) return
+        val c = choreographer ?: return
+        frameScheduled = true
+        c.postFrameCallback(frameCallback)
+    }
+
+    private fun onFrame(frameTimeNanos: Long) {
+        frameScheduled = false
+        if (owners.isEmpty() || !available) return
+        val dtSeconds = if (lastFrameNanos == 0L) {
+            1f / 60f
+        } else {
+            ((frameTimeNanos - lastFrameNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.050f)
+        }
+        lastFrameNanos = frameTimeNanos
+        val attackAlpha = spectrumSmoothingAlpha(dtSeconds, SPECTRUM_ATTACK_TAU_SECONDS)
+        val releaseAlpha = spectrumSmoothingAlpha(dtSeconds, SPECTRUM_RELEASE_TAU_SECONDS)
+        synchronized(targetLock) {
+            for (index in 0 until SPECTRUM_BAR_COUNT) {
+                val value = advanceSpectrumBar(
+                    current = currentBars[index],
+                    target = targetBars[index],
+                    attackAlpha = attackAlpha,
+                    releaseAlpha = releaseAlpha,
+                )
+                currentBars[index] = if (value < 0.001f) 0f else value
+            }
+        }
+        frameTick.intValue++
+        scheduleFrame()
+    }
+
     private fun stop() {
+        available = false
+        choreographer?.removeFrameCallback(frameCallback)
+        choreographer = null
+        frameScheduled = false
+        lastFrameNanos = 0L
         session?.stop()
         session = null
-        _bars.value = FloatArray(SPECTRUM_BAR_COUNT)
-        _available.value = false
+        targetBars.fill(0f)
+        currentBars.fill(0f)
+        frameTick.intValue++
+    }
+
+    fun draw(scope: DrawScope) {
+        if (!available) return
+        val columns = SPECTRUM_BAR_COUNT
+        val levels = SPECTRUM_SEGMENT_LEVELS
+        if (scope.size.width <= 0f || scope.size.height <= 0f) return
+        val unitsX = columns + (columns - 1) * GAP_RATIO
+        val unitsY = levels + (levels - 1) * GAP_RATIO
+        val unit = min(scope.size.width / unitsX, scope.size.height / unitsY)
+        if (unit <= 0f) return
+        val gap = unit * GAP_RATIO
+        val segment = unit - gap
+        val totalWidth = columns * unit - gap
+        val totalHeight = levels * unit - gap
+        val originX = (scope.size.width - totalWidth) * 0.5f
+        val originY = scope.size.height - totalHeight
+        for (column in 0 until columns) {
+            val lit = spectrumLitSegments(currentBars[column], levels)
+            if (lit <= 0) continue
+            val x = originX + column * unit
+            for (segmentIndex in 0 until lit) {
+                val bottom = originY + totalHeight - segmentIndex * unit
+                val top = bottom - segment
+                scope.drawRect(
+                    color = Color.White,
+                    topLeft = Offset(x, top),
+                    size = Size(segment, segment),
+                )
+            }
+        }
     }
 }
 
@@ -105,50 +207,25 @@ internal fun SpectrumVisualizer(
     }
 
     if (!capturing) return
-    val available by DreamSpectrumCapture.available
-    if (!available) return
-    val currentBars by DreamSpectrumCapture.bars
     Canvas(modifier = modifier) {
-        if (currentBars.isEmpty() || size.width <= 0f || size.height <= 0f) return@Canvas
-        val slotWidth = size.width / currentBars.size
-        val barWidth = slotWidth * 0.62f
-        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val brush = Brush.verticalGradient(
-            colors = listOf(
-                LauncherColors.TextPrimary.copy(alpha = 0.95f),
-                LauncherColors.Accent.copy(alpha = 0.9f),
-            ),
-            startY = 0f,
-            endY = size.height,
-        )
-        currentBars.forEachIndexed { index, value ->
-            val level = value.coerceIn(0f, 1f)
-            if (level <= 0.002f) return@forEachIndexed
-            val height = level * size.height
-            val left = index * slotWidth + (slotWidth - barWidth) / 2f
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(left, size.height - height),
-                size = Size(barWidth, height),
-                cornerRadius = corner,
-            )
+        // Snapshot read in draw phase: each vsync invalidates only this Canvas draw.
+        if (DreamSpectrumCapture.frameTick.intValue >= 0) {
+            DreamSpectrumCapture.draw(this)
         }
     }
 }
 
 /**
- * Captures only the system output mix FFT while the music screen or dream is active.
- * No microphone recording, waveform, raw audio, or FFT bytes are stored or transmitted.
+ * Captures only the system output mix FFT while active. No microphone recording,
+ * waveform, raw audio, or FFT bytes are stored or transmitted.
  */
 private class DreamSpectrumSession(
     private val appContext: Context,
-    private val onBars: (FloatArray) -> Unit,
+    private val onFftTarget: (FloatArray) -> Unit,
     private val onAvailable: () -> Unit,
     private val onUnavailable: () -> Unit,
 ) : Visualizer.OnDataCaptureListener {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val lock = Any()
-    private var smoothed = FloatArray(SPECTRUM_BAR_COUNT)
+    private val fftBars = FloatArray(SPECTRUM_BAR_COUNT)
     private var visualizer: Visualizer? = null
     private var captureRate = 1_000
     @Volatile
@@ -170,7 +247,8 @@ private class DreamSpectrumSession(
             val captureSize = 1024.coerceIn(range[0], range[1])
             check(v.setCaptureSize(captureSize) == Visualizer.SUCCESS) { "setCaptureSize failed" }
             v.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED)
-            captureRate = (Visualizer.getMaxCaptureRate() / 2).coerceAtLeast(1)
+            val maxRate = Visualizer.getMaxCaptureRate()
+            captureRate = if (maxRate > 0) maxRate else 10_000
             check(v.setDataCaptureListener(this, captureRate, false, true) == Visualizer.SUCCESS) {
                 "setDataCaptureListener failed"
             }
@@ -190,26 +268,26 @@ private class DreamSpectrumSession(
 
     override fun onFftDataCapture(visualizer: Visualizer?, fft: ByteArray?, samplingRate: Int) {
         if (stopped || fft == null) return
-        val target = fftToSpectrumBars(fft, SPECTRUM_BAR_COUNT, samplingRate)
+        fillSpectrumBars(fft, fftBars, samplingRate)
         if (!signalLogged) {
-            val nonZero = target.count { it > 0.001f }
+            var nonZero = 0
+            var peak = 0f
+            for (bar in fftBars) {
+                if (bar > 0.001f) nonZero++
+                if (bar > peak) peak = bar
+            }
             if (nonZero > 0) {
                 signalLogged = true
-                val peak = ((target.maxOrNull() ?: 0f) * 100f).toInt() / 100f
-                Log.i(TAG, "FFT signal detected: bars=$nonZero/${SPECTRUM_BAR_COUNT} peak=$peak")
+                val roundedPeak = (peak * 100f).toInt() / 100f
+                Log.i(TAG, "FFT signal detected: bars=$nonZero/${SPECTRUM_BAR_COUNT} peak=$roundedPeak")
             }
         }
-        val frame = synchronized(lock) {
-            smoothed = nextSpectrumFrame(smoothed, target, SPECTRUM_DECAY)
-            smoothed.copyOf()
-        }
-        mainHandler.post { if (!stopped) onBars(frame) }
+        onFftTarget(fftBars)
     }
 
     fun stop() {
         if (stopped) return
         stopped = true
-        mainHandler.removeCallbacksAndMessages(null)
         val v = visualizer
         visualizer = null
         if (v != null) {

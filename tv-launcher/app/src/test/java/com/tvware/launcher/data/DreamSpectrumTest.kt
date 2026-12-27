@@ -72,18 +72,61 @@ class DreamSpectrumTest {
     }
 
     @Test
-    fun frameSmoothingRisesInstantlyAndDecaysGradually() {
-        val frame = nextSpectrumFrame(
-            previous = floatArrayOf(0f, 0.5f, 0f),
-            target = floatArrayOf(1f, 0f, 0.2f),
-            falloff = 0.8f,
-        )
-        assertEquals(1f, frame[0], 0.0001f)
-        assertEquals(0.4f, frame[1], 0.0001f)
-        assertEquals(0.2f, frame[2], 0.0001f)
-        val silent = nextSpectrumFrame(frame, floatArrayOf(0f, 0f, 0f), falloff = 0.8f)
-        assertEquals(0.8f, silent[0], 0.0001f)
-        assertEquals(0.32f, silent[1], 0.0001f)
-        assertEquals(0.16f, silent[2], 0.0001f)
+    fun timeBasedSmoothingAttacksFasterThanItReleases() {
+        val frameDt = 1f / 60f
+        val attack = spectrumSmoothingAlpha(frameDt, SPECTRUM_ATTACK_TAU_SECONDS)
+        val release = spectrumSmoothingAlpha(frameDt, SPECTRUM_RELEASE_TAU_SECONDS)
+        assertTrue(attack > release)
+        assertTrue(attack in 0.2f..0.6f)
+        assertTrue(release in 0.02f..0.2f)
+        assertEquals(0f, spectrumSmoothingAlpha(-1f, 0.1f), 0.0001f)
+
+        var rising = 0f
+        var falling = 1f
+        repeat(10) {
+            rising = advanceSpectrumBar(rising, 1f, attack, release)
+            falling = advanceSpectrumBar(falling, 0f, attack, release)
+        }
+        assertTrue(rising > 0.9f)
+        assertTrue(falling in 0.3f..0.9f)
+        assertTrue(rising > 1f - falling)
+
+        var settled = 0f
+        repeat(120) { settled = advanceSpectrumBar(settled, 0.8f, attack, release) }
+        assertEquals(0.8f, settled, 0.01f)
+        assertEquals(1f, advanceSpectrumBar(1f, 2f, 1f, 1f), 0.0001f)
+        assertEquals(0f, advanceSpectrumBar(0f, -1f, 1f, 1f), 0.0001f)
+    }
+
+    @Test
+    fun litSegmentsAreWholeCountsWithoutEmptyBlocks() {
+        assertEquals(0, spectrumLitSegments(0f))
+        assertEquals(0, spectrumLitSegments(-0.5f))
+        assertEquals(0, spectrumLitSegments(0.19f, 5))
+        assertEquals(1, spectrumLitSegments(0.2f, 5))
+        assertEquals(3, spectrumLitSegments(0.65f, 5))
+        assertEquals(5, spectrumLitSegments(1f, 5))
+        assertEquals(5, spectrumLitSegments(1.5f, 5))
+        assertEquals(0, spectrumLitSegments(0.9f, 0))
+        var previous = 0
+        for (step in 0..100) {
+            val lit = spectrumLitSegments(step / 100f, SPECTRUM_SEGMENT_LEVELS)
+            assertTrue(lit in previous..SPECTRUM_SEGMENT_LEVELS)
+            previous = lit
+        }
+        assertEquals(SPECTRUM_SEGMENT_LEVELS, previous)
+    }
+
+    @Test
+    fun fillSpectrumBarsReusesOutputBuffer() {
+        val out = floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f)
+        fillSpectrumBars(ByteArray(0), out)
+        assertTrue(out.all { it == 0f })
+        val fft = ByteArray(captureSize)
+        val bin = (1000f * captureSize / sampleRateHz).roundToInt()
+        fft[bin * 2] = 100
+        fillSpectrumBars(fft, out, sampleRateMilliHz)
+        assertTrue(out.any { it > 0.7f })
+        assertTrue(out.all { it in 0f..1f })
     }
 }
