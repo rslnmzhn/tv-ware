@@ -185,9 +185,9 @@ fun IdleDreamScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .offset(y = 150.dp)
+                .offset(y = 140.dp)
                 .width(720.dp)
-                .height(96.dp),
+                .height(88.dp),
             contentAlignment = Alignment.Center,
         ) {
             SpectrumVisualizer(
