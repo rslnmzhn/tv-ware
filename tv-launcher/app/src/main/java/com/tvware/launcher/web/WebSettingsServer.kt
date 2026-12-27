@@ -2,6 +2,8 @@ package com.tvware.launcher.web
 
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LyricsAnimation
+import com.tvware.launcher.data.MediaScreenBackground
+import com.tvware.launcher.data.parseMediaScreenBackgroundOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,11 +51,13 @@ data class WebSettingsSnapshot(
     val visibleApps: List<WebAppItem>,
     val customBackgroundType: String = "none",
     val backgroundBlurPercent: Int = 0,
+    val mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
 )
 
 data class WebSettingsPatch(
     val backgroundMode: BackgroundMode? = null,
     val backgroundBlurPercent: Int? = null,
+    val mediaScreenBackground: MediaScreenBackground? = null,
     val gridColumns: Int? = null,
     val mediaScreenEnabled: Boolean? = null,
     val lyricsEnabled: Boolean? = null,
@@ -360,9 +364,11 @@ class WebSettingsServer(
         } else {
             null
         }
+        val mediaBg = parseMediaScreenBackgroundOrNull(obj.optNullableString("mediaScreenBackground"))
         return WebSettingsPatch(
             backgroundMode = bgMode,
             backgroundBlurPercent = blurPercent,
+            mediaScreenBackground = mediaBg,
             gridColumns = gridColumns,
             mediaScreenEnabled = obj.optNullableBoolean("mediaScreenEnabled"),
             lyricsEnabled = obj.optNullableBoolean("lyricsEnabled"),
@@ -385,6 +391,7 @@ class WebSettingsServer(
         put("hasCustomBackground", snapshot.hasCustomBackground)
         put("customBackgroundType", snapshot.customBackgroundType)
         put("backgroundBlurPercent", snapshot.backgroundBlurPercent)
+        put("mediaScreenBackground", snapshot.mediaScreenBackground.name)
         put("gridColumns", snapshot.gridColumns)
         put("mediaScreenEnabled", snapshot.mediaScreenEnabled)
         put("mediaAccessGranted", snapshot.mediaAccessGranted)

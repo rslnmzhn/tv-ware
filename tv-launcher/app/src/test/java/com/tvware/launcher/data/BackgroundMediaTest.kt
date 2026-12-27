@@ -68,4 +68,21 @@ class BackgroundMediaTest {
         assertEquals("image", backgroundMediaKindName(BackgroundMediaKind.IMAGE))
         assertEquals("video", backgroundMediaKindName(BackgroundMediaKind.VIDEO))
     }
+
+    @Test
+    fun mediaScreenBackgroundDefaultsToArtworkAndParsesStoredValues() {
+        assertEquals(MediaScreenBackground.ARTWORK, parseMediaScreenBackground(null))
+        assertEquals(MediaScreenBackground.ARTWORK, parseMediaScreenBackground(""))
+        assertEquals(MediaScreenBackground.ARTWORK, parseMediaScreenBackground("bogus"))
+        assertEquals(
+            MediaScreenBackground.LAUNCHER_WALLPAPER,
+            parseMediaScreenBackground("LAUNCHER_WALLPAPER"),
+        )
+        assertEquals(
+            MediaScreenBackground.LAUNCHER_WALLPAPER,
+            parseMediaScreenBackground("launcher_wallpaper"),
+        )
+        assertEquals(MediaScreenBackground.ARTWORK, parseMediaScreenBackground("ARTWORK"))
+        assertEquals(null, parseMediaScreenBackgroundOrNull("bogus"))
+    }
 }

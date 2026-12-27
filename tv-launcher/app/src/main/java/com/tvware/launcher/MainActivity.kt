@@ -3,6 +3,7 @@ package com.tvware.launcher
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 model.maybeAutoStartHapp()
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
                     videoPath.isNotBlank() &&
                     !videoFailed
                 CompositionLocalProvider(LocalVideoWallpaperActive provides videoActive) {
+                    // No Compose background: Compose draws above the AndroidView video host.
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (videoActive) {
                             WallpaperVideoHost(
@@ -129,6 +132,7 @@ class MainActivity : ComponentActivity() {
                         onBackgroundModeChange = model::setBackgroundMode,
                         onBackgroundBlurAdjust = model::adjustBackgroundBlur,
                         onClearCustomBackground = model::clearCustomBackground,
+                        onMediaScreenBackgroundChange = model::setMediaScreenBackground,
                         onBack = { settings = false },
                     )
                 } else if (updates) {

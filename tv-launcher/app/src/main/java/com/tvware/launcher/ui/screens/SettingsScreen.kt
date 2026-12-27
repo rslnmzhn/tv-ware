@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +33,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
@@ -42,6 +42,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.tvware.launcher.data.BackgroundMediaKind
 import com.tvware.launcher.data.BackgroundMode
+import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.theme.LauncherColors
 import com.tvware.launcher.web.generateQrBitmap
@@ -55,6 +56,7 @@ fun SettingsScreen(
     onBackgroundModeChange: (BackgroundMode) -> Unit = {},
     onBackgroundBlurAdjust: (Int) -> Unit = {},
     onClearCustomBackground: () -> Unit = {},
+    onMediaScreenBackgroundChange: (MediaScreenBackground) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -153,22 +155,22 @@ fun SettingsScreen(
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
                             text = "Откройте настройки в браузере",
                             style = TextStyle(
-                                fontSize = 24.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = LauncherColors.TextPrimary,
                             ),
                         )
                         Text(
-                            text = "Отсканируйте QR-код телефоном или откройте ссылку на устройстве в той же сети Wi-Fi / LAN.",
+                            text = "QR-код или ссылка — в той же сети Wi-Fi / LAN.",
                             style = TextStyle(
-                                fontSize = 15.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Normal,
-                                lineHeight = 22.sp,
+                                lineHeight = 17.sp,
                                 color = LauncherColors.TextSecondary,
                             ),
                         )
@@ -180,20 +182,20 @@ fun SettingsScreen(
                                 .clip(urlShape)
                                 .background(LauncherColors.BgBlack.copy(alpha = 0.75f))
                                 .border(1.dp, LauncherColors.BorderSubtle, urlShape)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Text(
                                 text = url ?: "Подключите ТВ к Wi-Fi или LAN и нажмите «Повторить»",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
-                                    fontSize = 16.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     fontFamily = if (url != null) FontFamily.Monospace else FontFamily.Default,
                                     color = if (url != null) LauncherColors.TextPrimary else LauncherColors.TextMuted,
                                 ),
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(2.dp))
 
                         StatusLine(
                             label = "Доступ к медиа:",
@@ -268,6 +270,34 @@ fun SettingsScreen(
                             }
                         }
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Фон музыки:",
+                                style = TextStyle(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = LauncherColors.TextSecondary,
+                                ),
+                            )
+                            ActionChip(
+                                label = "Обои лаунчера",
+                                onClick = {
+                                    onMediaScreenBackgroundChange(MediaScreenBackground.LAUNCHER_WALLPAPER)
+                                },
+                                active = uiState.mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER,
+                            )
+                            ActionChip(
+                                label = "По обложке",
+                                onClick = {
+                                    onMediaScreenBackgroundChange(MediaScreenBackground.ARTWORK)
+                                },
+                                active = uiState.mediaScreenBackground == MediaScreenBackground.ARTWORK,
+                            )
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (!uiState.mediaState.hasAccess) {
                                 ActionChip(
@@ -335,9 +365,20 @@ internal fun ActionChip(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
+    val containerColor = if (active) {
+        LauncherColors.Accent.copy(alpha = 0.22f)
+    } else {
+        LauncherColors.SurfaceElevated
+    }
+    val borderColor = if (active) {
+        LauncherColors.Accent.copy(alpha = 0.75f)
+    } else {
+        LauncherColors.BorderSubtle
+    }
 
     Surface(
         onClick = onClick,
@@ -345,11 +386,11 @@ internal fun ActionChip(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f, pressedScale = 0.98f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = LauncherColors.SurfaceElevated,
+            containerColor = containerColor,
             focusedContainerColor = LauncherColors.FocusSurface,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, LauncherColors.BorderSubtle), shape = shape),
+            border = Border(BorderStroke(1.dp, borderColor), shape = shape),
             focusedBorder = Border.None,
         ),
     ) {
@@ -360,7 +401,7 @@ internal fun ActionChip(
                 fontWeight = FontWeight.Medium,
                 color = if (isFocused) LauncherColors.FocusContent else LauncherColors.TextPrimary,
             ),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }

@@ -31,6 +31,7 @@ data class LauncherSettings(
     val customBackgroundPath: String? = null,
     val backgroundBlurPercent: Int = 0,
     val mediaScreenEnabled: Boolean = true,
+    val mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
     val lyricsEnabled: Boolean = true,
     val lyricsAnimation: LyricsAnimation = LyricsAnimation.APPLE,
     val lyricsSyncOffsetMs: Int = 0,
@@ -54,6 +55,7 @@ class LauncherPreferences(private val context: Context) {
             customBackgroundPath = prefs[KEY_CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
             backgroundBlurPercent = (prefs[KEY_BG_BLUR_PERCENT] ?: 0).coerceIn(0, 100),
             mediaScreenEnabled = prefs[KEY_MEDIA_SCREEN_ENABLED] ?: true,
+            mediaScreenBackground = parseMediaScreenBackground(prefs[KEY_MEDIA_SCREEN_BACKGROUND]),
             lyricsEnabled = prefs[KEY_LYRICS_ENABLED] ?: true,
             lyricsAnimation = LyricsAnimation.parse(prefs[KEY_LYRICS_ANIMATION]),
             lyricsSyncOffsetMs = (prefs[KEY_LYRICS_SYNC_OFFSET_MS] ?: 0).coerceIn(-1000, 1000),
@@ -145,6 +147,12 @@ class LauncherPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setMediaScreenBackground(mode: MediaScreenBackground) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_MEDIA_SCREEN_BACKGROUND] = mode.name
+        }
+    }
+
     suspend fun setLyricsEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_LYRICS_ENABLED] = enabled
@@ -217,6 +225,7 @@ class LauncherPreferences(private val context: Context) {
         val KEY_CUSTOM_BG_PATH = stringPreferencesKey("custom_bg_path")
         val KEY_BG_BLUR_PERCENT = intPreferencesKey("background_blur_percent")
         val KEY_MEDIA_SCREEN_ENABLED = booleanPreferencesKey("media_screen_enabled")
+        val KEY_MEDIA_SCREEN_BACKGROUND = stringPreferencesKey("media_screen_background")
         val KEY_LYRICS_ENABLED = booleanPreferencesKey("lyrics_enabled")
         val KEY_LYRICS_ANIMATION = stringPreferencesKey("lyrics_animation")
         val KEY_LYRICS_SYNC_OFFSET_MS = intPreferencesKey("lyrics_sync_offset_ms")

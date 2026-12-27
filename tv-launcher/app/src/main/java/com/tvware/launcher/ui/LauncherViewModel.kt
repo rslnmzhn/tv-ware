@@ -35,6 +35,7 @@ import com.tvware.launcher.data.LyricsSyncType
 import com.tvware.launcher.data.LrclibLyricsClient
 import com.tvware.launcher.data.MediaMonitorState
 import com.tvware.launcher.data.MediaScreenReducer
+import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.MediaScreenVisibilityState
 import com.tvware.launcher.data.MediaSessionInfo
 import com.tvware.launcher.data.NetworkStatus
@@ -82,6 +83,7 @@ data class LauncherUiState(
     val backgroundBlurPercent: Int = 0,
     val networkStatus: NetworkStatus = NetworkStatus(),
     val mediaScreenEnabled: Boolean = true,
+    val mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
     val lyricsEnabled: Boolean = true,
     val lyricsAnimation: LyricsAnimation = LyricsAnimation.APPLE,
     val lyricsSyncOffsetMs: Int = 0,
@@ -454,6 +456,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setMediaScreenEnabled(enabled) }
     }
 
+    fun setMediaScreenBackground(mode: MediaScreenBackground) {
+        viewModelScope.launch { preferences.setMediaScreenBackground(mode) }
+    }
+
     fun setAutoStartHapp(enabled: Boolean) {
         viewModelScope.launch { preferences.setAutoStartHapp(enabled) }
     }
@@ -808,6 +814,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 backgroundBlurPercent = settings.backgroundBlurPercent,
                 gridColumns = settings.gridColumns,
                 mediaScreenEnabled = settings.mediaScreenEnabled,
+                mediaScreenBackground = settings.mediaScreenBackground,
                 mediaAccessGranted = mediaMonitor.state.value.hasAccess,
                 lyricsEnabled = settings.lyricsEnabled,
                 lyricsAnimation = settings.lyricsAnimation,
@@ -831,6 +838,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             patch.backgroundBlurPercent?.let { preferences.setBackgroundBlurPercent(it) }
             patch.gridColumns?.let { preferences.setGridColumns(it) }
             patch.mediaScreenEnabled?.let { preferences.setMediaScreenEnabled(it) }
+            patch.mediaScreenBackground?.let { preferences.setMediaScreenBackground(it) }
             patch.lyricsEnabled?.let { preferences.setLyricsEnabled(it) }
             patch.lyricsAnimation?.let { preferences.setLyricsAnimationStyle(it) }
             patch.lyricsSyncOffsetMs?.let { preferences.setLyricsSyncOffsetMs(it) }
@@ -1186,6 +1194,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             backgroundBlurPercent = settings.backgroundBlurPercent,
             networkStatus = netStatus,
             mediaScreenEnabled = settings.mediaScreenEnabled,
+            mediaScreenBackground = settings.mediaScreenBackground,
             lyricsEnabled = settings.lyricsEnabled,
             lyricsAnimation = settings.lyricsAnimation,
             lyricsSyncOffsetMs = settings.lyricsSyncOffsetMs,

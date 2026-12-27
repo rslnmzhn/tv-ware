@@ -8,6 +8,17 @@ enum class BackgroundMediaKind {
     VIDEO,
 }
 
+enum class MediaScreenBackground {
+    ARTWORK,
+    LAUNCHER_WALLPAPER,
+}
+
+internal fun parseMediaScreenBackgroundOrNull(raw: String?): MediaScreenBackground? =
+    MediaScreenBackground.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+
+internal fun parseMediaScreenBackground(raw: String?): MediaScreenBackground =
+    parseMediaScreenBackgroundOrNull(raw) ?: MediaScreenBackground.ARTWORK
+
 internal const val MAX_CUSTOM_IMAGE_BYTES = 20L * 1024L * 1024L
 internal const val MAX_CUSTOM_VIDEO_BYTES = 96L * 1024L * 1024L
 internal const val MAX_BACKGROUND_BLUR_DP = 48f

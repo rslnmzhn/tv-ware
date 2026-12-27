@@ -125,11 +125,13 @@ import com.tvware.launcher.data.LyricsAnimation
 import com.tvware.launcher.data.LyricsData
 import com.tvware.launcher.data.LyricsState
 import com.tvware.launcher.data.LyricsSyncType
+import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.MediaSessionInfo
 import com.tvware.launcher.data.NetworkStatus
 import com.tvware.launcher.data.computePlaybackPositionMs
 import com.tvware.launcher.data.formatMediaDuration
 import com.tvware.launcher.ui.components.NetworkStatusIndicator
+import com.tvware.launcher.ui.components.SpectrumVisualizer
 import com.tvware.launcher.ui.theme.LauncherColors
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -177,6 +179,7 @@ fun MediaScreen(
     backgroundMode: BackgroundMode,
     customBackgroundBitmap: ImageBitmap?,
     backgroundBlurPercent: Int = 0,
+    mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
     isVisible: Boolean,
     lyricsEnabled: Boolean,
     lyricsState: LyricsState,
@@ -316,6 +319,7 @@ fun MediaScreen(
             backgroundMode = backgroundMode,
             customBackgroundBitmap = customBackgroundBitmap,
             backgroundBlurPercent = backgroundBlurPercent,
+            mediaScreenBackground = mediaScreenBackground,
         )
 
         Column(
@@ -595,6 +599,16 @@ fun MediaScreen(
                 )
             }
         }
+
+        // Real output-mix spectrum while music plays; shares one capture with the dream service.
+        SpectrumVisualizer(
+            active = isVisible && media.isPlaying,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 2.dp)
+                .width(720.dp)
+                .height(32.dp),
+        )
     }
 }
 
@@ -605,13 +619,45 @@ internal fun MediaBackdrop(
     backgroundMode: BackgroundMode,
     customBackgroundBitmap: ImageBitmap?,
     backgroundBlurPercent: Int = 0,
+    mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
 ) {
+    val showLauncherWallpaper = mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER
     LauncherBackground(
         mode = backgroundMode,
         customBitmap = customBackgroundBitmap,
-        scrimAlpha = 0.72f,
+        scrimAlpha = if (showLauncherWallpaper) 0f else 0.72f,
         blurPercent = backgroundBlurPercent,
     )
+
+    if (showLauncherWallpaper) {
+        // Light dim over the shared wallpaper for lyric readability; video stays on the root host
+        // (single decoder, same blur) and no artwork-derived field is composited over it.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            LauncherColors.BgBlack.copy(alpha = 0.24f),
+                            LauncherColors.BgBlack.copy(alpha = 0.20f),
+                            LauncherColors.BgBlack.copy(alpha = 0.36f),
+                        ),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(96.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to LauncherColors.BgBlack.copy(alpha = 0.45f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        return
+    }
 
     FluidBackground(
         artwork = artwork,

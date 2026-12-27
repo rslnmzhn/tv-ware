@@ -61,6 +61,7 @@ class WebSettingsServerTest {
                         }
                     }
                     patch.backgroundBlurPercent?.let { state = state.copy(backgroundBlurPercent = it.coerceIn(0, 100)) }
+                    patch.mediaScreenBackground?.let { state = state.copy(mediaScreenBackground = it) }
                     patch.gridColumns?.let { state = state.copy(gridColumns = it) }
                     patch.mediaScreenEnabled?.let { state = state.copy(mediaScreenEnabled = it) }
                     patch.lyricsEnabled?.let { state = state.copy(lyricsEnabled = it) }
@@ -124,6 +125,9 @@ class WebSettingsServerTest {
             assertTrue(html.contains("Загрузить фото или видео"))
             assertTrue(html.contains("bgBlurRange"))
             assertTrue(html.contains("Стандартный"))
+            assertTrue(html.contains("data-media-bg"))
+            assertTrue(html.contains("Обои лаунчера"))
+            assertTrue(html.contains("По обложке"))
             htmlConn.disconnect()
 
             val postConn = (URL("$baseUrl/api/settings").openConnection() as HttpURLConnection).apply {
@@ -134,7 +138,7 @@ class WebSettingsServerTest {
             }
             postConn.outputStream.use {
                 it.write(
-                    """{"gridColumns":6,"spicyLyricsApiKey":"sl_sk_secret_9876","unhidePackage":"com.hidden.app","lyricsAnimation":"APPLE","lyricsSyncOffsetMs":-150,"backgroundBlurPercent":35}"""
+                    """{"gridColumns":6,"spicyLyricsApiKey":"sl_sk_secret_9876","unhidePackage":"com.hidden.app","lyricsAnimation":"APPLE","lyricsSyncOffsetMs":-150,"backgroundBlurPercent":35,"mediaScreenBackground":"LAUNCHER_WALLPAPER"}"""
                         .toByteArray(),
                 )
             }
@@ -144,6 +148,7 @@ class WebSettingsServerTest {
             assertEquals("APPLE", updatedJson.getString("lyricsAnimation"))
             assertEquals(-150, updatedJson.getInt("lyricsSyncOffsetMs"))
             assertEquals(35, updatedJson.getInt("backgroundBlurPercent"))
+            assertEquals("LAUNCHER_WALLPAPER", updatedJson.getString("mediaScreenBackground"))
             assertTrue(updatedJson.getBoolean("hasSpicyLyricsKey"))
             assertEquals("••••9876", updatedJson.getString("spicyLyricsKeyHint"))
             assertFalse(updatedJson.toString().contains("sl_sk_secret_9876"))
@@ -381,6 +386,7 @@ class WebSettingsServerTest {
                 override suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot {
                     patch.lyricsAnimation?.let { state = state.copy(lyricsAnimation = it) }
                     patch.lyricsSyncOffsetMs?.let { state = state.copy(lyricsSyncOffsetMs = it) }
+                    patch.mediaScreenBackground?.let { state = state.copy(mediaScreenBackground = it) }
                     return state
                 }
                 override suspend fun saveCustomBackground(bytes: ByteArray): Boolean = false
@@ -396,10 +402,11 @@ class WebSettingsServerTest {
                 setRequestProperty("X-Auth-Token", info.token)
                 setRequestProperty("Content-Type", "application/json")
             }
-            conn.outputStream.use { it.write("""{"lyricsAnimation":"BOGUS"}""".toByteArray()) }
+            conn.outputStream.use { it.write("""{"lyricsAnimation":"BOGUS","mediaScreenBackground":"BOGUS"}""".toByteArray()) }
             assertEquals(200, conn.responseCode)
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
             assertEquals("APPLE", json.getString("lyricsAnimation"))
+            assertEquals("ARTWORK", json.getString("mediaScreenBackground"))
             conn.disconnect()
         } finally {
             server.stop()

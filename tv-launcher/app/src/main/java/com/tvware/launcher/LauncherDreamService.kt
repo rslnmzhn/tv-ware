@@ -1,5 +1,7 @@
 package com.tvware.launcher
 
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.service.dreams.DreamService
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,11 +60,13 @@ class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryO
         isFullscreen = true
         isScreenBright = true
 
+        window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
         val app = application as LauncherApp
         window.decorView.setViewTreeLifecycleOwner(this)
         window.decorView.setViewTreeSavedStateRegistryOwner(this)
 
         val composeView = ComposeView(this).apply {
+            setBackgroundColor(AndroidColor.BLACK)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 TvLauncherTheme {
@@ -107,6 +111,8 @@ class LauncherDreamService : DreamService(), LifecycleOwner, SavedStateRegistryO
                         !videoPath.isNullOrBlank() &&
                         !videoFailed
                     CompositionLocalProvider(LocalVideoWallpaperActive provides videoActive) {
+                        // No Compose background here: Compose draws above the AndroidView video host;
+                        // the ComposeView's black background already keeps the dream window opaque.
                         Box(modifier = Modifier.fillMaxSize()) {
                             if (videoActive && !videoPath.isNullOrBlank()) {
                                 WallpaperVideoHost(

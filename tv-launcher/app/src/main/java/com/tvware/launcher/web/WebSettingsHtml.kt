@@ -144,6 +144,12 @@ internal fun buildWebSettingsHtml(): String = """
         <button type="button" data-media="true">Включён</button>
         <button type="button" data-media="false">Выключен</button>
       </div>
+      <p class="hint">Фон музыкального экрана</p>
+      <div class="row">
+        <button type="button" data-media-bg="LAUNCHER_WALLPAPER">Обои лаунчера</button>
+        <button type="button" data-media-bg="ARTWORK">По обложке</button>
+      </div>
+      <p class="hint">«Обои лаунчера» — текущие видео/фотообои или стандартный фон с тем же размытием и лёгким затемнением; «По обложке» — анимированный фон из обложки трека.</p>
       <p id="mediaAccessHint" class="hint"></p>
     </section>
 
@@ -261,6 +267,10 @@ internal fun buildWebSettingsHtml(): String = """
       document.querySelectorAll('[data-media]').forEach(btn => {
         btn.classList.toggle('active', (btn.dataset.media === 'true') === state.mediaScreenEnabled);
       });
+      const mediaBg = state.mediaScreenBackground || 'ARTWORK';
+      document.querySelectorAll('[data-media-bg]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.mediaBg === mediaBg);
+      });
       const accessEl = document.getElementById('mediaAccessHint');
       accessEl.textContent = state.mediaAccessGranted
         ? 'Доступ к уведомлениям активен.'
@@ -352,6 +362,9 @@ internal fun buildWebSettingsHtml(): String = """
     });
     document.querySelectorAll('[data-media]').forEach(btn => {
       btn.addEventListener('click', () => patchSettings({ mediaScreenEnabled: btn.dataset.media === 'true' }));
+    });
+    document.querySelectorAll('[data-media-bg]').forEach(btn => {
+      btn.addEventListener('click', () => patchSettings({ mediaScreenBackground: btn.dataset.mediaBg }));
     });
     document.querySelectorAll('[data-lyrics]').forEach(btn => {
       btn.addEventListener('click', () => patchSettings({ lyricsEnabled: btn.dataset.lyrics === 'true' }));

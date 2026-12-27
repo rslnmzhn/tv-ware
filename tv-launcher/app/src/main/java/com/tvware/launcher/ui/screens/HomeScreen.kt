@@ -62,6 +62,7 @@ import androidx.tv.material3.Text
 import com.tvware.launcher.data.AppArtwork
 import com.tvware.launcher.data.AppInfo
 import com.tvware.launcher.data.BackgroundMode
+import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.backgroundBlurRadiusDp
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.components.AppTile
@@ -220,8 +221,9 @@ fun HomeScreen(
             blurPercent = uiState.backgroundBlurPercent,
         )
 
+        val launcherWallpaperMedia = uiState.mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER
         val glowArtwork = playingArtwork ?: lastGlowArtwork
-        if (glowArtwork != null && glowAlpha > 0f) {
+        if (glowArtwork != null && glowAlpha > 0f && !(launcherWallpaperMedia && uiState.showMediaScreen)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -262,7 +264,13 @@ fun HomeScreen(
                 .onPreviewKeyEvent { uiState.showMediaScreen }
                 .graphicsLayer {
                     translationY = size.height * 0.14f * mediaProgress
-                    alpha = (1f - mediaProgress * 0.85f).coerceIn(0f, 1f)
+                    // Launcher-wallpaper media background shows the root video host behind HomeScreen,
+                    // so the home grid must fully fade out instead of leaving a ghost at 15% alpha.
+                    alpha = if (launcherWallpaperMedia) {
+                        (1f - mediaProgress).coerceIn(0f, 1f)
+                    } else {
+                        (1f - mediaProgress * 0.85f).coerceIn(0f, 1f)
+                    }
                     val scale = 1f - 0.04f * mediaProgress
                     scaleX = scale
                     scaleY = scale
@@ -450,6 +458,7 @@ fun HomeScreen(
                 backgroundMode = uiState.backgroundMode,
                 customBackgroundBitmap = uiState.customBackgroundBitmap,
                 backgroundBlurPercent = uiState.backgroundBlurPercent,
+                mediaScreenBackground = uiState.mediaScreenBackground,
                 isVisible = uiState.showMediaScreen,
                 lyricsEnabled = uiState.lyricsEnabled,
                 lyricsState = uiState.lyricsState,
