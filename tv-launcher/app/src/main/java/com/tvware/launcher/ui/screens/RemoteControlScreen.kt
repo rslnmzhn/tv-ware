@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -94,10 +98,12 @@ fun RemoteControlScreen(
 
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 18.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(top = 16.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -222,38 +228,48 @@ private fun PairingWindow(
     onClose: () -> Unit,
 ) {
     val closeFocus = remember { FocusRequester() }
-    val approveFocus = remember { FocusRequester() }
+    val rejectFocus = remember { FocusRequester() }
     var notice by remember { mutableStateOf<String?>(null) }
     val pending = remote.pendingPairs
 
+    // Focus the safe action first: confirming a request always needs a deliberate LEFT + OK.
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { (if (pending.isNotEmpty()) approveFocus else closeFocus).requestFocus() }
+        runCatching { (if (pending.isNotEmpty()) rejectFocus else closeFocus).requestFocus() }
     }
     LaunchedEffect(pending.map { it.id }) {
         withFrameNanos { }
-        runCatching { (if (pending.isNotEmpty()) approveFocus else closeFocus).requestFocus() }
+        runCatching { (if (pending.isNotEmpty()) rejectFocus else closeFocus).requestFocus() }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f))
-            .padding(horizontal = 80.dp, vertical = 40.dp),
-        contentAlignment = Alignment.Center,
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
     ) {
-        val shape = RoundedCornerShape(24.dp)
-        Column(
+        Box(
             modifier = Modifier
-                .widthIn(max = 900.dp)
-                .fillMaxWidth()
-                .clip(shape)
-                .background(LauncherColors.SurfaceCard.copy(alpha = 0.96f))
-                .border(1.dp, LauncherColors.BorderSubtle, shape)
-                .padding(32.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.78f))
+                .padding(horizontal = 48.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
         ) {
+            val shape = RoundedCornerShape(24.dp)
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 860.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .clip(shape)
+                    .background(LauncherColors.SurfaceCard.copy(alpha = 0.96f))
+                    .border(1.dp, LauncherColors.BorderSubtle, shape)
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -307,8 +323,10 @@ private fun PairingWindow(
                 ) {
                     Text(
                         text = request.name,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         style = TextStyle(
-                            fontSize = 22.sp,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = LauncherColors.TextPrimary,
                         ),
@@ -331,7 +349,6 @@ private fun PairingWindow(
                             onClick = {
                                 notice = if (onApprove(request.id)) null else "Не удалось подтвердить: запрос истёк или достигнут лимит устройств."
                             },
-                            modifier = if (index == 0) Modifier.focusRequester(approveFocus) else Modifier,
                             active = true,
                         )
                         ActionChip(
@@ -341,10 +358,12 @@ private fun PairingWindow(
                                     notice = "Запрос уже неактуален."
                                 }
                             },
+                            modifier = if (index == 0) Modifier.focusRequester(rejectFocus) else Modifier,
                         )
                     }
                 }
             }
+        }
         }
     }
 }
