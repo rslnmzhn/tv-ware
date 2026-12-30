@@ -19,7 +19,6 @@ import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
-import com.tvware.launcher.data.isBrightnessRockerKeyCode
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import kotlin.math.roundToInt
@@ -27,11 +26,12 @@ import kotlin.math.roundToInt
 /**
  * User-enabled automation service. It never retrieves window content, never registers a
  * window-content capability and ignores all accessibility events. With key-event filtering
- * enabled it inspects only VOLUME_UP/DOWN (VOLUME_MUTE, KEYCODE_MUTE and all other keys are
- * passed through untouched and nothing is logged): when the system media stream is muted the
- * volume rocker adjusts screen brightness, otherwise volume works normally. HOME/LOCK_SCREEN
- * run on sleep-timer expiry. Overlays are non-interactive accessibility layers for pre-sleep
- * warnings, soft dimming and the brightness percentage indicator.
+ * enabled it handles VOLUME_MUTE (short = one system mute on release, ~1 s hold = brightness
+ * slider) and, only while the slider is open, DPAD/Enter/Back and other keys are consumed so
+ * nothing leaks through; VOL is never intercepted and all keys outside the slider stay system
+ * keys. Nothing is logged. HOME/LOCK_SCREEN run on sleep-timer expiry. Overlays are
+ * non-interactive accessibility layers for pre-sleep warnings, soft dimming, the brightness
+ * percentage indicator and the compact brightness slider.
  */
 class SleepTimerAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -41,6 +41,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     private var dimAlpha: Int = -1
     private var indicatorView: TextView? = null
     private var lastIndicatorText: String? = null
+    private var sliderView: BrightnessSliderView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -65,7 +66,6 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!isBrightnessRockerKeyCode(event.keyCode)) return false
         return (applicationContext as? LauncherApp)?.brightnessMute?.onKeyEvent(event) == true
     }
 
@@ -132,7 +132,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun updateBrightnessOverlayInternal(percent: Int, showIndicator: Boolean) {
+    fun updateBrightnessOverlayInternal(percent: Int, showIndicator: Boolean, showSlider: Boolean) {
         mainHandler.post {
             if (instance !== this) return@post
             val windowManager = getSystemService(WindowManager::class.java) ?: return@post
@@ -168,9 +168,8 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                 removeDimView(windowManager)
             }
 
-            if (showIndicator) {
-                val text = "Яркость $percent%"
-                val view = indicatorView ?: createIndicatorView().also { created ->
+            if (showSlider) {
+                val view = sliderView ?: BrightnessSliderView(this).also { created ->
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -182,20 +181,48 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                         PixelFormat.TRANSLUCENT,
                     ).apply {
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                        y = dp(96)
+                        y = dp(120)
                     }
                     runCatching { windowManager.addView(created, params) }
                         .onSuccess {
-                            indicatorView = created
-                            lastIndicatorText = null
+                            sliderView = created
                         }
                 }
-                if (indicatorView === view && lastIndicatorText != text) {
-                    lastIndicatorText = text
-                    view.text = text
+                if (sliderView === view) {
+                    view.setPercent(percent)
                 }
-            } else {
                 removeIndicatorView(windowManager)
+            } else {
+                removeSliderView(windowManager)
+                if (showIndicator) {
+                    val text = "Яркость $percent%"
+                    val view = indicatorView ?: createIndicatorView().also { created ->
+                        val params = WindowManager.LayoutParams(
+                            WindowManager.LayoutParams.WRAP_CONTENT,
+                            WindowManager.LayoutParams.WRAP_CONTENT,
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT,
+                        ).apply {
+                            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                            y = dp(96)
+                        }
+                        runCatching { windowManager.addView(created, params) }
+                            .onSuccess {
+                                indicatorView = created
+                                lastIndicatorText = null
+                            }
+                    }
+                    if (indicatorView === view && lastIndicatorText != text) {
+                        lastIndicatorText = text
+                        view.text = text
+                    }
+                } else {
+                    removeIndicatorView(windowManager)
+                }
             }
         }
     }
@@ -209,11 +236,13 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         if (windowManager != null) {
             removeDimView(windowManager)
             removeIndicatorView(windowManager)
+            removeSliderView(windowManager)
         } else {
             dimView = null
             dimAlpha = -1
             indicatorView = null
             lastIndicatorText = null
+            sliderView = null
         }
     }
 
@@ -227,6 +256,11 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         indicatorView?.let { view -> runCatching { windowManager.removeView(view) } }
         indicatorView = null
         lastIndicatorText = null
+    }
+
+    private fun removeSliderView(windowManager: WindowManager) {
+        sliderView?.let { view -> runCatching { windowManager.removeView(view) } }
+        sliderView = null
     }
 
     private fun createIndicatorView(): TextView = TextView(this).apply {
@@ -273,8 +307,8 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
         fun performLockScreen(): Boolean = instance?.performLockScreenAction() == true
 
-        fun updateBrightnessOverlay(percent: Int, showIndicator: Boolean) {
-            instance?.updateBrightnessOverlayInternal(percent, showIndicator)
+        fun updateBrightnessOverlay(percent: Int, showIndicator: Boolean, showSlider: Boolean) {
+            instance?.updateBrightnessOverlayInternal(percent, showIndicator, showSlider)
         }
 
         fun hideBrightnessOverlay() {

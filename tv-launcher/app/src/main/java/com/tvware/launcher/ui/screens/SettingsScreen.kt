@@ -309,13 +309,17 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Яркость при Mute: ${brightnessState.brightnessPercent}%",
+                                text = "Яркость (Mute/ползунок): ${brightnessState.brightnessPercent}%",
                                 style = TextStyle(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Normal,
                                     color = LauncherColors.TextSecondary,
                                     fontFeatureSettings = "tnum",
                                 ),
+                            )
+                            ActionChip(
+                                label = "Ползунок",
+                                onClick = { brightnessApp.brightnessMute.openBrightnessSlider() },
                             )
                             ActionChip(
                                 label = "-1%",
@@ -341,7 +345,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "VOL: ${brightnessState.diagnosticVolumeEvents} · яркость ${brightnessState.diagnosticBrightnessEvents} · громкость ${brightnessState.diagnosticVolumePassedEvents} · mute: ${if (brightnessState.diagnosticSystemMuted) "да" else "нет"}",
+                            text = "MUTE: ${brightnessState.diagnosticMuteEvents} · короткий mute ${brightnessState.diagnosticMuteShortMutes} · ползунок ${brightnessState.diagnosticMuteSliderOpens} · открыт: ${if (brightnessState.sliderVisible) "да" else "нет"} · mute: ${if (brightnessState.diagnosticSystemMuted) "да" else "нет"}",
                             style = TextStyle(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Normal,
@@ -350,7 +354,7 @@ fun SettingsScreen(
                             ),
                         )
                         Text(
-                            text = "На Android TV качелька громкости обрабатывается системой до Accessibility; резерв — кнопки -1% / +1%.",
+                            text = "VOL всегда штатный. Удерживайте MUTE ~1с или нажмите «Ползунок»; ←/→ яркость, OK/Back закрыть; таймаут 5с.",
                             style = TextStyle(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Normal,

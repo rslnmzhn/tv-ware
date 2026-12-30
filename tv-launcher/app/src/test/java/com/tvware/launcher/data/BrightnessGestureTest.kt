@@ -6,269 +6,279 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrightnessGestureTest {
-    private val volUp = BRIGHTNESS_VOLUME_UP_KEYCODE
-    private val volDown = BRIGHTNESS_VOLUME_DOWN_KEYCODE
+    private val mute = KEYCODE_VOLUME_MUTE
+    private val left = KEYCODE_DPAD_LEFT
+    private val right = KEYCODE_DPAD_RIGHT
+    private val center = KEYCODE_DPAD_CENTER
+    private val enter = KEYCODE_ENTER
+    private val back = KEYCODE_BACK
+    private val longPress = MUTE_LONG_PRESS_MS
+    private val repeatDelay = SLIDER_REPEAT_START_DELAY_MS
+    private val idleTimeout = SLIDER_IDLE_TIMEOUT_MS
     private val hideDelay = BRIGHTNESS_INDICATOR_HIDE_MS
-    private val repeatDelay = BRIGHTNESS_REPEAT_START_DELAY_MS
-    private val debounce = BRIGHTNESS_KEY_DEBOUNCE_MS
 
-    private fun step(): Long = BRIGHTNESS_STEP_INTERVAL_MS
-
-    @Test
-    fun onlyVolumeRockerKeysAreHandledAndMuteIsNeverIntercepted() {
-        assertTrue(isBrightnessRockerKeyCode(volUp))
-        assertTrue(isBrightnessRockerKeyCode(volDown))
-        assertFalse(isBrightnessRockerKeyCode(164)) // KEYCODE_VOLUME_MUTE: fully system
-        assertFalse(isBrightnessRockerKeyCode(91)) // KEYCODE_MUTE (microphone)
-        assertFalse(isBrightnessRockerKeyCode(19))
+    private fun openWithMute(engine: BrightnessGestureEngine, downAt: Long) {
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, downAt, 0))
+        assertTrue(engine.isMuteLongPressPending)
+        assertTrue(engine.onMuteLongPress(downAt + longPress))
+        assertTrue(engine.sliderVisible)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, downAt + longPress + 100))
+        assertTrue(engine.sliderVisible)
     }
 
     @Test
-    fun unmutedVolumePressesAndRepeatsPassThroughUntouched() {
+    fun volumeRockerAndOtherKeysOutsideSliderAreIgnored() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 1_000_000L
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t, 0, systemMuted = false))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 50, 1, systemMuted = false))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volDown, t + 100))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volUp, t + 200, 0, systemMuted = false))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volUp, t + 300))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(24, t, 0)) // VOLUME_UP
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(24, t + 50))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(25, t + 100, 0)) // VOLUME_DOWN
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(25, t + 150))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, t + 200, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, t + 250))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(center, t + 300, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(center, t + 350))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(back, t + 400, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(back, t + 450))
         assertEquals(100, engine.brightnessPercent)
-        assertFalse(engine.indicatorVisible)
-        assertFalse(engine.isRepeating)
-        assertFalse(engine.isCaptured(volDown))
+        assertFalse(engine.sliderVisible)
+        assertTrue(engine.shouldInspectKey(mute) == false)
     }
 
     @Test
-    fun disabledOptionPassesEvenWhenMuted() {
-        val engine = BrightnessGestureEngine(initialEnabled = false)
-        val t = 2_000_000L
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volDown, t + 100))
-        assertEquals(100, engine.brightnessPercent)
-        engine.setEnabled(true, t + 200)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 300, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-    }
-
-    @Test
-    fun mutedRockerClickChangesExactlyOnePercentAndConsumesUp() {
+    fun shortMuteFiresExactlyOnceOnReleaseAndDoesNotOpenSlider() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
-        val t = 3_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-        assertTrue(engine.indicatorVisible)
-        assertTrue(engine.isCaptured(volDown))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 1, 1, systemMuted = true))
-        assertFalse(engine.onRepeatTick(t))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 100))
-        assertFalse(engine.isCaptured(volDown))
-        assertFalse(engine.isRepeating)
-        assertFalse(engine.onRepeatTick(t + repeatDelay))
-        assertEquals(99, engine.brightnessPercent)
-
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volUp, t + 500, 0, systemMuted = true))
+        val t = 2_000_000L
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t, 0))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t + 100, 1))
+        assertEquals(GestureKeyDecision.SHORT_MUTE, engine.onKeyUp(mute, t + 500))
+        assertFalse(engine.sliderVisible)
         assertEquals(100, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volUp, t + 600))
-        assertTrue(engine.indicatorVisible)
-        assertTrue(engine.onIndicatorTimeout(t + 600 + hideDelay))
-        assertFalse(engine.indicatorVisible)
+        // Bounce UP and DOWN/UP inside debounce must not mute again.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, t + 510))
+        val bounce = t + 500 + MUTE_KEY_DEBOUNCE_MS / 2
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, bounce, 0))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, bounce + 5))
+        // Fresh press after debounce works again.
+        val real = bounce + MUTE_KEY_DEBOUNCE_MS + 100
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, real, 0))
+        assertEquals(GestureKeyDecision.SHORT_MUTE, engine.onKeyUp(mute, real + 200))
     }
 
     @Test
-    fun heldRockerAutoRepeatsAfterDelayAndStopsAtBounds() {
+    fun stripMuteWhenDisabledAndSliderFallbackStillWorks() {
+        val engine = BrightnessGestureEngine(initialEnabled = false)
+        val t = 3_000_000L
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(mute, t, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(mute, t + 100, 1))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(mute, t + 200))
+        assertFalse(engine.sliderVisible)
+
+        // Manual fallback opens and works even with the automatic option disabled.
+        assertTrue(engine.openSliderManually(t + 1_000))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, t + 1_100, 0))
+        assertEquals(100, engine.brightnessPercent)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, t + 1_200, 0))
+        assertEquals(99, engine.brightnessPercent)
+        // MUTE pressed while fallback slider open is swallowed, not a system mute.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t + 1_300, 0))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, t + 1_350))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, t + 1_400))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(right, t + 1_450))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(center, t + 1_500, 0))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(center, t + 1_550))
+        assertFalse(engine.sliderVisible)
+        assertEquals(99, engine.brightnessPercent)
+    }
+
+    @Test
+    fun longMuteOpensSliderWithoutMuteAndStaysAfterRelease() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 4_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-        assertFalse(engine.onRepeatTick(t + repeatDelay - 1))
-        assertEquals(99, engine.brightnessPercent)
-        assertTrue(engine.onRepeatTick(t + repeatDelay))
-        assertEquals(98, engine.brightnessPercent)
-        assertTrue(engine.onRepeatTick(t + repeatDelay + step()))
-        assertEquals(97, engine.brightnessPercent)
-        // Hardware repeat events do not double-step while the timer drives smooth steps.
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + repeatDelay + step() + 10, 2, systemMuted = true))
-        assertEquals(97, engine.brightnessPercent)
-        repeat(200) { engine.onRepeatTick(t + repeatDelay + 2 * step() + it * step()) }
-        assertEquals(BRIGHTNESS_MIN_PERCENT, engine.brightnessPercent)
-        assertFalse(engine.canStepNext())
-        assertFalse(engine.onRepeatTick(t + 10_600))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 10_700))
-        assertFalse(engine.isRepeating)
-        assertFalse(engine.onRepeatTick(t + 10_750))
-        assertEquals(BRIGHTNESS_MIN_PERCENT, engine.brightnessPercent)
-
-        val upper = BrightnessGestureEngine(initialEnabled = true)
-        val u = 4_100_000L
-        assertEquals(VolumeKeyDecision.CONSUME, upper.onVolumeDown(volUp, u, 0, systemMuted = true))
-        assertEquals(100, upper.brightnessPercent)
-        assertTrue(upper.indicatorVisible)
-        assertFalse(upper.canStepNext())
-        assertFalse(upper.onRepeatTick(u + repeatDelay))
-        assertEquals(VolumeKeyDecision.CONSUME, upper.onVolumeUp(volUp, u + 100))
-        assertEquals(100, upper.brightnessPercent)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t, 0))
+        assertTrue(engine.isMuteLongPressPending)
+        assertTrue(engine.onMuteLongPress(t + longPress))
+        assertTrue(engine.sliderVisible)
+        assertFalse(engine.isMuteLongPressPending)
+        assertEquals(100, engine.brightnessPercent)
+        // Repeat while held and release are consumed, no short mute.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t + longPress + 50, 2))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, t + longPress + 200))
+        assertTrue(engine.sliderVisible)
+        assertFalse(engine.muteHeld)
     }
 
     @Test
-    fun directionChangeStepsNewDirectionAndReleaseStopsRepeat() {
+    fun releaseAtLongPressThresholdOpensSliderInsteadOfMute() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 5_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-        val switch = t + 100
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volUp, switch, 0, systemMuted = true))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t, 0))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, t + longPress))
+        assertTrue(engine.sliderVisible)
         assertEquals(100, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, switch + 10, 1, systemMuted = true))
-        assertEquals(100, engine.brightnessPercent)
-        // Releasing the old captured key stops repeat but its UP is consumed.
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, switch + 50))
-        assertFalse(engine.isRepeating)
-        assertFalse(engine.isCaptured(volDown))
-        assertTrue(engine.isCaptured(volUp))
-        assertFalse(engine.onRepeatTick(switch + repeatDelay))
-        assertEquals(100, engine.brightnessPercent)
-        // Tail UP of the still-captured key is consumed even if now unmuted.
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volUp, switch + repeatDelay + 50))
-        assertFalse(engine.isCaptured(volUp))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, switch + repeatDelay + 200, 0, systemMuted = false))
     }
 
     @Test
-    fun unmuteDuringHoldStopsRepeatButConsumesTailsUntilRelease() {
+    fun lostMuteUpDoesNotMuteAndIsBounded() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 6_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-        engine.stopRepeating(t + 100)
-        assertFalse(engine.isRepeating)
-        assertTrue(engine.isCaptured(volDown))
-        assertTrue(engine.indicatorVisible)
-        // Even though unmuted, repeat tails and UP of the captured key stay consumed.
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 150, 1, systemMuted = false))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 200, 2, systemMuted = false))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 250))
-        assertFalse(engine.isCaptured(volDown))
-        assertEquals(99, engine.brightnessPercent)
-        // Brightness persists after unmute and the next fresh volume press passes through.
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 500, 0, systemMuted = false))
-        assertEquals(99, engine.brightnessPercent)
-        assertTrue(engine.onIndicatorTimeout(t + 250 + hideDelay))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t, 0))
+        assertTrue(engine.onMuteLongPress(t + longPress))
+        assertTrue(engine.sliderVisible)
+        // Slider idle timeout closes it while MUTE UP is still missing.
+        assertTrue(engine.onSliderIdleTimeout(t + longPress + idleTimeout))
+        assertFalse(engine.sliderVisible)
+        assertTrue(engine.onMuteMaxHold(t + MUTE_MAX_HOLD_MS))
+        assertFalse(engine.muteHeld)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(mute, t + MUTE_MAX_HOLD_MS + 100, 1))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(mute, t + MUTE_MAX_HOLD_MS + 200))
+        assertEquals(100, engine.brightnessPercent)
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, t + MUTE_MAX_HOLD_MS + 300, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, t + MUTE_MAX_HOLD_MS + 350))
     }
 
     @Test
-    fun muteDuringStandaloneHoldDoesNotHijackRepeatsUntilNextFreshPress() {
+    fun sliderLeftRightStepsOnePercentWithRepeatDelayAndBounds() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 7_000_000L
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t, 0, systemMuted = false))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 100, 1, systemMuted = true))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volDown, t + 150))
-        assertEquals(100, engine.brightnessPercent)
-        assertFalse(engine.isCaptured(volDown))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 300, 0, systemMuted = true))
+        openWithMute(engine, t)
+        val down = t + 2_000
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, down, 0))
         assertEquals(99, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 400))
+        assertFalse(engine.onRepeatTick(down + repeatDelay - 1))
+        assertEquals(99, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(down + repeatDelay))
+        assertEquals(98, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(down + repeatDelay + SLIDER_STEP_INTERVAL_MS))
+        assertEquals(97, engine.brightnessPercent)
+        // Hardware repeats do not double-step while the auto-repeat timer drives smooth steps.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, down + repeatDelay + 60, 2))
+        assertEquals(97, engine.brightnessPercent)
+        repeat(200) {
+            engine.onRepeatTick(down + repeatDelay + 2 * SLIDER_STEP_INTERVAL_MS + it * SLIDER_STEP_INTERVAL_MS)
+        }
+        assertEquals(BRIGHTNESS_MIN_PERCENT, engine.brightnessPercent)
+        assertFalse(engine.canStepNext())
+        val lastTick = down + repeatDelay + 2 * SLIDER_STEP_INTERVAL_MS + 199 * SLIDER_STEP_INTERVAL_MS
+        assertFalse(engine.onRepeatTick(lastTick + SLIDER_STEP_INTERVAL_MS))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, lastTick + 2 * SLIDER_STEP_INTERVAL_MS))
+        assertFalse(engine.isRepeating)
+        // Slider stays open; right works up to 100%.
+        val rightAt = lastTick + 3 * SLIDER_STEP_INTERVAL_MS
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, rightAt, 0))
+        assertEquals(16, engine.brightnessPercent)
+        repeat(100) { engine.onRepeatTick(rightAt + repeatDelay + it * SLIDER_STEP_INTERVAL_MS) }
+        assertEquals(BRIGHTNESS_MAX_PERCENT, engine.brightnessPercent)
+        assertEquals(
+            GestureKeyDecision.CONSUME,
+            engine.onKeyUp(right, rightAt + repeatDelay + 100 * SLIDER_STEP_INTERVAL_MS + 100),
+        )
+        assertTrue(engine.sliderVisible)
     }
 
     @Test
-    fun contactBounceDoesNotDoubleStepOrDoubleConsumeStandaloneUp() {
+    fun sliderClickBeforeRepeatDelayIsExactlyOnePercentAndDirectionChangeWorks() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 8_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
+        openWithMute(engine, t)
+        val openAt = t + longPress + 100
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, openAt, 0))
         assertEquals(99, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + debounce / 2, 0, systemMuted = true))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, openAt + 100))
+        assertFalse(engine.isRepeating)
+        assertFalse(engine.onRepeatTick(openAt + 100 + repeatDelay))
         assertEquals(99, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 100))
-        // Bounce UP right after captured UP is consumed.
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 100 + debounce / 2))
-        // A bounce DOWN/UP within debounce of UP is consumed without stepping.
-        val bounce = t + 100 + debounce / 2
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, bounce + 5, 0, systemMuted = true))
-        assertEquals(99, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, bounce + 15))
-        val bounceUp = bounce + 15
-        // After the debounce window a real press steps once again.
-        val real = bounceUp + debounce + 50
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, real, 0, systemMuted = true))
+
+        // Hold left, switch to right while left is still down.
+        val switch = openAt + 600
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, switch, 0))
         assertEquals(98, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, real + 50))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volDown, real + 300))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, switch + 50, 0))
+        assertEquals(99, engine.brightnessPercent)
+        assertEquals(right, engine.activeSliderKey)
+        // Releasing the old key must not stop the new active direction.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, switch + 100))
+        assertTrue(engine.isRepeating)
+        assertTrue(engine.onRepeatTick(switch + 50 + repeatDelay))
+        assertEquals(100, engine.brightnessPercent)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(right, switch + 600))
+        assertFalse(engine.isRepeating)
     }
 
     @Test
-    fun lostUpTimesOutAndStopsCapturedTails() {
-        val engine = BrightnessGestureEngine(initialEnabled = true)
-        val t = 9_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        engine.stopRepeating(t + 100)
-        assertTrue(engine.isCaptured(volDown))
-        assertEquals(t + BRIGHTNESS_CAPTURE_TIMEOUT_MS, engine.nextCaptureTimeoutAtMs())
-        assertTrue(engine.onCaptureTimeout(t + BRIGHTNESS_CAPTURE_TIMEOUT_MS + 1))
-        assertFalse(engine.isCaptured(volDown))
-        assertEquals(99, engine.brightnessPercent)
-        // Stale repeats/UP after timeout pass through; a fresh press works if muted.
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + BRIGHTNESS_CAPTURE_TIMEOUT_MS + 100, 1, systemMuted = true))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeUp(volDown, t + BRIGHTNESS_CAPTURE_TIMEOUT_MS + 150))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + BRIGHTNESS_CAPTURE_TIMEOUT_MS + 300, 0, systemMuted = true))
-        assertEquals(98, engine.brightnessPercent)
+    fun centerEnterAndBackCloseSliderAndConsumeDownUp() {
+        for (closeKey in listOf(center, enter, back)) {
+            val engine = BrightnessGestureEngine(initialEnabled = true)
+            val t = 9_000_000L
+            openWithMute(engine, t)
+            val openAt = t + longPress + 100
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, openAt, 0))
+            assertEquals(99, engine.brightnessPercent)
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, openAt + 50))
+            val closeAt = openAt + 100
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(closeKey, closeAt, 0))
+            assertTrue(engine.sliderVisible)
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(closeKey, closeAt + 100, 1))
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(closeKey, closeAt + 150))
+            assertFalse(engine.sliderVisible)
+            assertEquals(99, engine.brightnessPercent)
+            // Contact bounce right after closing is swallowed, not passed to the app.
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, closeAt + 160, 0))
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, closeAt + 165))
+            // Fresh arrow/center after close is normal again.
+            assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, closeAt + 500, 0))
+            assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, closeAt + 550))
+            assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(center, closeAt + 600, 0))
+            assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(center, closeAt + 650))
+        }
     }
 
     @Test
-    fun lostUpFreshDownAfterDebounceReplacesStaleCapture() {
+    fun everyKeyWhileSliderOpenIsConsumedAndTailsSwallowedAfterClose() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 10_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
+        openWithMute(engine, t)
+        val openAt = t + longPress + 100
+        // Up/Down and arbitrary keys are swallowed while open.
+        for (key in listOf(20, 19, 4, 85, 24, 25)) {
+            if (key == back) continue
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(key, openAt, 0))
+            assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(key, openAt + 20))
+        }
+        // Left held, slider auto-closes by timeout; repeats and UP still consumed.
+        val leftAt = openAt + 100
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, leftAt, 0))
         assertEquals(99, engine.brightnessPercent)
-        // No UP arrived; after debounce another fresh DOWN while muted is a new step.
-        val fresh = t + debounce + 200
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, fresh, 0, systemMuted = true))
-        assertEquals(98, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeUp(volDown, fresh + 100))
-        // Same fallback while unmuted passes the fresh DOWN to the system.
-        val u = 10_500_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volUp, u, 0, systemMuted = true))
+        val timeout = engine.sliderIdleAtMs
+        assertTrue(engine.onSliderIdleTimeout(timeout))
+        assertFalse(engine.sliderVisible)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, timeout + 10, 2))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, timeout + 50))
         assertEquals(99, engine.brightnessPercent)
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volUp, u + debounce + 200, 0, systemMuted = false))
-        assertEquals(99, engine.brightnessPercent)
+        // Fresh left after captured UP and close guard is normal.
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, timeout + 500, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, timeout + 550))
     }
 
     @Test
-    fun resetDisableAndServiceDisconnectRestoreFullAndClearState() {
+    fun sliderIdleTimeoutClosesAndKeepsBrightness() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 11_000_000L
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t, 0, systemMuted = true))
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volUp, t + 100, 0, systemMuted = true))
-        assertEquals(100, engine.brightnessPercent)
-        engine.resetToFull(t + 200)
-        assertEquals(100, engine.brightnessPercent)
-        assertFalse(engine.isCaptured(volDown))
-        assertFalse(engine.isRepeating)
-        assertTrue(engine.indicatorVisible)
-        assertTrue(engine.onIndicatorTimeout(t + 200 + hideDelay))
-        assertFalse(engine.indicatorVisible)
-
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 3_000, 0, systemMuted = true))
+        openWithMute(engine, t)
+        val openAt = t + longPress + 100
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, openAt, 0))
         assertEquals(99, engine.brightnessPercent)
-        engine.setEnabled(false, t + 3_100)
-        assertFalse(engine.enabled)
-        assertEquals(100, engine.brightnessPercent)
-        assertFalse(engine.indicatorVisible)
-        assertFalse(engine.isCaptured(volDown))
-        assertEquals(VolumeKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 3_200, 0, systemMuted = true))
-        engine.setEnabled(true, t + 3_500)
-        assertEquals(100, engine.brightnessPercent)
-
-        assertEquals(VolumeKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 4_000, 0, systemMuted = true))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, openAt + 100))
+        assertFalse(engine.onSliderIdleTimeout(openAt + 100 + idleTimeout - 1))
+        assertTrue(engine.sliderVisible)
+        assertTrue(engine.onSliderIdleTimeout(openAt + 100 + idleTimeout))
+        assertFalse(engine.sliderVisible)
         assertEquals(99, engine.brightnessPercent)
-        engine.onServiceDisconnected(t + 4_100)
-        assertTrue(engine.enabled)
-        assertEquals(100, engine.brightnessPercent)
-        assertFalse(engine.isCaptured(volDown))
-        assertFalse(engine.indicatorVisible)
     }
 
     @Test
-    fun directBrightnessControlClampsAndWorksRegardlessOfOptionOrMute() {
-        val engine = BrightnessGestureEngine(initialEnabled = false)
+    fun manualButtonsResetDisableAndServiceDisconnectPreserveExpectedBehavior() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 12_000_000L
         assertEquals(99, engine.adjustBrightness(-1, t))
         assertTrue(engine.indicatorVisible)
@@ -276,6 +286,29 @@ class BrightnessGestureTest {
         assertEquals(16, engine.adjustBrightness(1, t + 20))
         assertEquals(BRIGHTNESS_MAX_PERCENT, engine.adjustBrightness(500, t + 30))
         assertTrue(engine.onIndicatorTimeout(t + 30 + hideDelay))
+
+        engine.adjustBrightness(-1, t + 1_000)
+        assertEquals(99, engine.brightnessPercent)
+        engine.resetToFull(t + 1_100)
+        assertEquals(100, engine.brightnessPercent)
+        assertFalse(engine.sliderVisible)
+        assertTrue(engine.indicatorVisible)
+
+        openWithMute(engine, t + 2_000)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, t + 2_000 + longPress + 200, 0))
+        assertEquals(99, engine.brightnessPercent)
+        engine.setEnabled(false, t + 4_000)
+        assertFalse(engine.enabled)
+        assertEquals(100, engine.brightnessPercent)
+        assertFalse(engine.sliderVisible)
+        assertFalse(engine.indicatorVisible)
+        assertTrue(engine.openSliderManually(t + 4_100))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, t + 4_200, 0))
+        assertEquals(99, engine.brightnessPercent)
+        engine.onServiceDisconnected(t + 4_300)
+        assertEquals(100, engine.brightnessPercent)
+        assertFalse(engine.sliderVisible)
+        assertFalse(engine.indicatorVisible)
     }
 
     @Test

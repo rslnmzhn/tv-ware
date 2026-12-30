@@ -2,28 +2,36 @@ package com.tvware.launcher.data
 
 import androidx.compose.runtime.Immutable
 
-internal const val BRIGHTNESS_STEP_INTERVAL_MS = 50L
-internal const val BRIGHTNESS_REPEAT_START_DELAY_MS = 400L
 internal const val BRIGHTNESS_MIN_PERCENT = 15
 internal const val BRIGHTNESS_MAX_PERCENT = 100
 internal const val BRIGHTNESS_INDICATOR_HIDE_MS = 1_500L
-internal const val BRIGHTNESS_KEY_DEBOUNCE_MS = 40L
-internal const val BRIGHTNESS_CAPTURE_TIMEOUT_MS = 12_000L
+internal const val MUTE_LONG_PRESS_MS = 1_000L
+internal const val MUTE_MAX_HOLD_MS = 12_000L
+internal const val SLIDER_STEP_INTERVAL_MS = 50L
+internal const val SLIDER_REPEAT_START_DELAY_MS = 400L
+internal const val SLIDER_IDLE_TIMEOUT_MS = 5_000L
+internal const val MUTE_KEY_DEBOUNCE_MS = 40L
+internal const val MUTE_BOUNCE_TIMEOUT_MS = 500L
 
-internal const val BRIGHTNESS_VOLUME_UP_KEYCODE = 24
-internal const val BRIGHTNESS_VOLUME_DOWN_KEYCODE = 25
+internal const val KEYCODE_VOLUME_MUTE = 164
+internal const val KEYCODE_DPAD_LEFT = 21
+internal const val KEYCODE_DPAD_RIGHT = 22
+internal const val KEYCODE_DPAD_CENTER = 23
+internal const val KEYCODE_ENTER = 66
+internal const val KEYCODE_BACK = 4
 private const val NO_KEY_TIME_MS = -1_000_000_000_000L
 
-internal fun isBrightnessRockerKeyCode(keyCode: Int): Boolean =
-    keyCode == BRIGHTNESS_VOLUME_UP_KEYCODE || keyCode == BRIGHTNESS_VOLUME_DOWN_KEYCODE
+internal fun isBrightnessSliderAdjustKey(keyCode: Int): Boolean =
+    keyCode == KEYCODE_DPAD_LEFT || keyCode == KEYCODE_DPAD_RIGHT
 
 /** Black overlay opacity for a brightness percentage: 100% -> 0, 15% -> 0.85. */
 internal fun brightnessOverlayAlpha(percent: Int): Float =
     (BRIGHTNESS_MAX_PERCENT - percent.coerceIn(BRIGHTNESS_MIN_PERCENT, BRIGHTNESS_MAX_PERCENT)) / 100f
 
-internal enum class VolumeKeyDecision {
+internal enum class GestureKeyDecision {
     IGNORE,
     CONSUME,
+    SHORT_MUTE,
 }
 
 @Immutable
@@ -32,21 +40,25 @@ data class BrightnessGestureUiState(
     val brightnessPercent: Int = BRIGHTNESS_MAX_PERCENT,
     val holding: Boolean = false,
     val indicatorVisible: Boolean = false,
-    val diagnosticVolumeEvents: Int = 0,
-    val diagnosticBrightnessEvents: Int = 0,
-    val diagnosticVolumePassedEvents: Int = 0,
+    val sliderVisible: Boolean = false,
+    val diagnosticMuteEvents: Int = 0,
+    val diagnosticMuteShortMutes: Int = 0,
+    val diagnosticMuteSliderOpens: Int = 0,
     val diagnosticSystemMuted: Boolean = false,
 )
 
 /**
- * Pure volume-rocker brightness state machine. It never handles MUTE and never changes audio.
+ * Pure MUTE/slider brightness state machine. VOL is never handled here or in the service.
  *
- * - Unmuted or option disabled: everything is IGNORED so the system handles volume normally.
- * - Muted and enabled: a fresh VOLUME_UP/DOWN DOWN is captured, changes brightness by +/-1 pp,
- *   and auto-repeats smoothly after [BRIGHTNESS_REPEAT_START_DELAY_MS] via [onRepeatTick].
- * - Captured key repeats/UP tails are consumed until UP even if the mute state changes.
- * - A state change to unmuted stops auto-repeat via [stopRepeating] but keeps brightness.
- * - Lost UP is bounded by [BRIGHTNESS_CAPTURE_TIMEOUT_MS]; short contact bounce is debounced.
+ * - Option enabled + short VOLUME_MUTE (<1 s): SHORT_MUTE once on release.
+ * - Option enabled + held VOLUME_MUTE (~1 s): opens the brightness slider without touching audio;
+ *   slider stays open after MUTE release.
+ * - Slider open: DPAD left/right adjust by +/-1 pp with smooth hold-repeat; center/enter confirm
+ *   and close; Back closes; ~5 s idle closes. Every key event while open (and its repeats/UP tail)
+ *   is consumed so nothing leaks to the foreground app.
+ * - Outside the slider arrows/center and VOL pass through untouched. MUTE is never intercepted
+ *   when the option is disabled.
+ * - Manual fallback slider open and direct +/- adjustments work regardless of mute/option.
  */
 internal class BrightnessGestureEngine(
     initialEnabled: Boolean = true,
@@ -63,58 +75,50 @@ internal class BrightnessGestureEngine(
         private set
     var indicatorHideAtMs: Long = 0L
         private set
-    var activeVolumeKey: Int? = null
+    var sliderVisible: Boolean = false
+        private set
+    var sliderIdleAtMs: Long = 0L
+        private set
+    var muteHeld: Boolean = false
+        private set
+    var muteLongPressAtMs: Long = 0L
+        private set
+    var muteMaxHoldAtMs: Long = 0L
+        private set
+    var activeSliderKey: Int? = null
         private set
     var repeatStartAtMs: Long = 0L
         private set
 
-    private val capturedVolumes = HashMap<Int, Long>(2)
-    private val lastVolumeUpAtMs = HashMap<Int, Long>(2)
+    private var longPressTriggered = false
+    private var muteDownAtMs = 0L
+    private var muteAwaitingLostUp = false
+    private var muteBounceIgnored = false
+    private var muteBounceAtMs = NO_KEY_TIME_MS
+    private var lastMuteUpAtMs = NO_KEY_TIME_MS
+    private var closeGuardUntilMs = 0L
+    private val suppressedKeys = HashSet<Int>(4)
+    private val lastSliderKeyUpAtMs = HashMap<Int, Long>(4)
+
+    val isMuteLongPressPending: Boolean
+        get() = muteHeld && !longPressTriggered
 
     val isRepeating: Boolean
-        get() = activeVolumeKey != null
+        get() = sliderVisible && activeSliderKey != null
 
-    fun isCaptured(keyCode: Int): Boolean = capturedVolumes.containsKey(keyCode)
+    fun shouldInspectKey(keyCode: Int): Boolean =
+        sliderVisible || suppressedKeys.contains(keyCode)
 
-    fun nextCaptureTimeoutAtMs(): Long {
-        var earliest = Long.MAX_VALUE
-        for (capturedAt in capturedVolumes.values) {
-            if (capturedAt < earliest) earliest = capturedAt
-        }
-        return if (earliest == Long.MAX_VALUE) 0L else earliest + BRIGHTNESS_CAPTURE_TIMEOUT_MS
-    }
+    fun isSuppressed(keyCode: Int): Boolean = suppressedKeys.contains(keyCode)
 
     fun canStepNext(): Boolean {
-        val key = activeVolumeKey ?: return false
-        return if (key == BRIGHTNESS_VOLUME_UP_KEYCODE) {
+        if (!sliderVisible) return false
+        val key = activeSliderKey ?: return false
+        return if (key == KEYCODE_DPAD_RIGHT) {
             brightnessPercent < BRIGHTNESS_MAX_PERCENT
         } else {
             brightnessPercent > BRIGHTNESS_MIN_PERCENT
         }
-    }
-
-    private fun stopActive() {
-        activeVolumeKey = null
-        repeatStartAtMs = 0L
-    }
-
-    private fun pruneCaptured(nowMs: Long): Boolean {
-        if (capturedVolumes.isEmpty()) return false
-        var changed = false
-        val iterator = capturedVolumes.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (nowMs - entry.value > BRIGHTNESS_CAPTURE_TIMEOUT_MS) {
-                val wasActive = activeVolumeKey == entry.key
-                if (wasActive) stopActive()
-                iterator.remove()
-                changed = true
-                if (wasActive && indicatorVisible) {
-                    indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-                }
-            }
-        }
-        return changed
     }
 
     private fun showIndicator(nowMs: Long) {
@@ -122,101 +126,234 @@ internal class BrightnessGestureEngine(
         indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
     }
 
-    private fun applyStep(keyCode: Int, nowMs: Long) {
-        val direction = if (keyCode == BRIGHTNESS_VOLUME_UP_KEYCODE) 1 else -1
+    private fun openSlider(nowMs: Long) {
+        sliderVisible = true
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        indicatorVisible = false
+        indicatorHideAtMs = 0L
+        activeSliderKey = null
+        repeatStartAtMs = 0L
+        closeGuardUntilMs = 0L
+    }
+
+    private fun closeSlider(nowMs: Long) {
+        sliderVisible = false
+        sliderIdleAtMs = 0L
+        activeSliderKey = null
+        repeatStartAtMs = 0L
+        closeGuardUntilMs = nowMs + MUTE_KEY_DEBOUNCE_MS
+    }
+
+    private fun stopRepeat() {
+        activeSliderKey = null
+        repeatStartAtMs = 0L
+    }
+
+    private fun applySliderStep(keyCode: Int, nowMs: Long) {
+        val direction = if (keyCode == KEYCODE_DPAD_RIGHT) 1 else -1
         brightnessPercent = (brightnessPercent + direction).coerceIn(
             BRIGHTNESS_MIN_PERCENT,
             BRIGHTNESS_MAX_PERCENT,
         )
-        showIndicator(nowMs)
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
     }
 
-    fun onVolumeDown(
-        keyCode: Int,
-        nowMs: Long,
-        repeatCount: Int,
-        systemMuted: Boolean,
-    ): VolumeKeyDecision {
-        if (!enabled || !isBrightnessRockerKeyCode(keyCode)) return VolumeKeyDecision.IGNORE
-        pruneCaptured(nowMs)
-        val capturedAt = capturedVolumes[keyCode]
-        if (capturedAt != null) {
-            if (repeatCount > 0) return VolumeKeyDecision.CONSUME
-            if (nowMs - capturedAt <= BRIGHTNESS_KEY_DEBOUNCE_MS) return VolumeKeyDecision.CONSUME
-            // Lost UP: drop the stale capture and treat this fresh DOWN as a new press.
-            capturedVolumes.remove(keyCode)
-            if (activeVolumeKey == keyCode) stopActive()
+    private fun onMuteDown(nowMs: Long, repeatCount: Int): GestureKeyDecision {
+        if (muteHeld) return GestureKeyDecision.CONSUME
+        if (isSuppressed(KEYCODE_VOLUME_MUTE)) return GestureKeyDecision.CONSUME
+        if (sliderVisible) {
+            suppressedKeys.add(KEYCODE_VOLUME_MUTE)
+            return GestureKeyDecision.CONSUME
         }
-        if (!systemMuted || repeatCount > 0) return VolumeKeyDecision.IGNORE
-        val lastUp = lastVolumeUpAtMs[keyCode] ?: NO_KEY_TIME_MS
-        capturedVolumes[keyCode] = nowMs
-        if (nowMs - lastUp < BRIGHTNESS_KEY_DEBOUNCE_MS) {
-            // Contact bounce right after UP: consume the edge without stepping or repeating.
-            return VolumeKeyDecision.CONSUME
+        if (!enabled) return GestureKeyDecision.IGNORE
+        if (muteAwaitingLostUp) return GestureKeyDecision.CONSUME
+        if (muteBounceIgnored) {
+            if (nowMs - muteBounceAtMs <= MUTE_BOUNCE_TIMEOUT_MS) {
+                return GestureKeyDecision.CONSUME
+            }
+            muteBounceIgnored = false
         }
-        activeVolumeKey = keyCode
-        applyStep(keyCode, nowMs)
-        repeatStartAtMs = nowMs + BRIGHTNESS_REPEAT_START_DELAY_MS
-        return VolumeKeyDecision.CONSUME
+        if (repeatCount > 0) return GestureKeyDecision.CONSUME
+        if (nowMs - lastMuteUpAtMs < MUTE_KEY_DEBOUNCE_MS) {
+            muteBounceIgnored = true
+            muteBounceAtMs = nowMs
+            return GestureKeyDecision.CONSUME
+        }
+        muteHeld = true
+        longPressTriggered = false
+        muteDownAtMs = nowMs
+        muteLongPressAtMs = nowMs + MUTE_LONG_PRESS_MS
+        muteMaxHoldAtMs = nowMs + MUTE_MAX_HOLD_MS
+        return GestureKeyDecision.CONSUME
     }
 
-    fun onVolumeUp(keyCode: Int, nowMs: Long): VolumeKeyDecision {
-        if (!enabled || !isBrightnessRockerKeyCode(keyCode)) return VolumeKeyDecision.IGNORE
-        pruneCaptured(nowMs)
-        if (capturedVolumes.remove(keyCode) != null) {
-            stopActive()
-            lastVolumeUpAtMs[keyCode] = nowMs
-            if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-            return VolumeKeyDecision.CONSUME
+    private fun onMuteUp(nowMs: Long): GestureKeyDecision {
+        if (muteHeld) {
+            val heldMs = nowMs - muteDownAtMs
+            val triggered = longPressTriggered
+            muteHeld = false
+            longPressTriggered = false
+            muteLongPressAtMs = 0L
+            muteMaxHoldAtMs = 0L
+            lastMuteUpAtMs = nowMs
+            if (!triggered && heldMs >= MUTE_LONG_PRESS_MS) {
+                openSlider(nowMs)
+                return GestureKeyDecision.CONSUME
+            }
+            return if (!triggered && heldMs < MUTE_LONG_PRESS_MS) {
+                GestureKeyDecision.SHORT_MUTE
+            } else {
+                GestureKeyDecision.CONSUME
+            }
         }
-        val lastUp = lastVolumeUpAtMs[keyCode] ?: NO_KEY_TIME_MS
-        if (nowMs - lastUp < BRIGHTNESS_KEY_DEBOUNCE_MS) return VolumeKeyDecision.CONSUME
-        return VolumeKeyDecision.IGNORE
+        if (muteAwaitingLostUp) {
+            muteAwaitingLostUp = false
+            lastMuteUpAtMs = nowMs
+            return GestureKeyDecision.CONSUME
+        }
+        if (isSuppressed(KEYCODE_VOLUME_MUTE)) {
+            suppressedKeys.remove(KEYCODE_VOLUME_MUTE)
+            return GestureKeyDecision.CONSUME
+        }
+        if (sliderVisible) return GestureKeyDecision.CONSUME
+        if (!enabled) return GestureKeyDecision.IGNORE
+        if (muteBounceIgnored) {
+            muteBounceIgnored = false
+            muteBounceAtMs = NO_KEY_TIME_MS
+            lastMuteUpAtMs = nowMs
+            return GestureKeyDecision.CONSUME
+        }
+        if (nowMs - lastMuteUpAtMs < MUTE_KEY_DEBOUNCE_MS) {
+            return GestureKeyDecision.CONSUME
+        }
+        return GestureKeyDecision.IGNORE
     }
 
-    /** One smooth auto-repeat step for the active captured rocker direction. */
+    fun onMuteLongPress(nowMs: Long): Boolean {
+        if (!enabled || !muteHeld || longPressTriggered) return false
+        longPressTriggered = true
+        muteLongPressAtMs = 0L
+        openSlider(nowMs)
+        return true
+    }
+
+    fun onMuteMaxHold(nowMs: Long): Boolean {
+        if (!enabled || !muteHeld) return false
+        muteHeld = false
+        longPressTriggered = false
+        muteLongPressAtMs = 0L
+        muteMaxHoldAtMs = 0L
+        muteAwaitingLostUp = true
+        return true
+    }
+
+    fun onKeyDown(keyCode: Int, nowMs: Long, repeatCount: Int): GestureKeyDecision {
+        if (keyCode == KEYCODE_VOLUME_MUTE) return onMuteDown(nowMs, repeatCount)
+        if (isSuppressed(keyCode)) return GestureKeyDecision.CONSUME
+        if (!sliderVisible) {
+            if (nowMs < closeGuardUntilMs) {
+                suppressedKeys.add(keyCode)
+                return GestureKeyDecision.CONSUME
+            }
+            return GestureKeyDecision.IGNORE
+        }
+        if (repeatCount > 0) {
+            // Key was already held when the slider opened: consume its repeats, do not step.
+            suppressedKeys.add(keyCode)
+            return GestureKeyDecision.CONSUME
+        }
+        val lastUp = lastSliderKeyUpAtMs[keyCode]
+        if (lastUp != null && nowMs - lastUp < MUTE_KEY_DEBOUNCE_MS) {
+            suppressedKeys.add(keyCode)
+            return GestureKeyDecision.CONSUME
+        }
+        suppressedKeys.add(keyCode)
+        if (isBrightnessSliderAdjustKey(keyCode)) {
+            activeSliderKey = keyCode
+            applySliderStep(keyCode, nowMs)
+            repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+        }
+        return GestureKeyDecision.CONSUME
+    }
+
+    fun onKeyUp(keyCode: Int, nowMs: Long): GestureKeyDecision {
+        if (keyCode == KEYCODE_VOLUME_MUTE) return onMuteUp(nowMs)
+        val wasSuppressed = suppressedKeys.remove(keyCode)
+        if (activeSliderKey == keyCode) stopRepeat()
+        if (wasSuppressed || sliderVisible) lastSliderKeyUpAtMs[keyCode] = nowMs
+        val closesSlider = sliderVisible && wasSuppressed && (
+            keyCode == KEYCODE_DPAD_CENTER ||
+                keyCode == KEYCODE_ENTER ||
+                keyCode == KEYCODE_BACK
+            )
+        if (closesSlider) {
+            closeSlider(nowMs)
+        } else if (sliderVisible) {
+            sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        }
+        return if (wasSuppressed || sliderVisible || closesSlider) {
+            GestureKeyDecision.CONSUME
+        } else {
+            GestureKeyDecision.IGNORE
+        }
+    }
+
+    /** One smooth auto-repeat step for the held DPAD left/right direction. */
     fun onRepeatTick(nowMs: Long): Boolean {
-        if (!enabled) return false
+        if (!sliderVisible) return false
         if (nowMs < repeatStartAtMs) return false
-        val key = activeVolumeKey ?: return false
-        val direction = if (key == BRIGHTNESS_VOLUME_UP_KEYCODE) 1 else -1
+        val key = activeSliderKey ?: return false
+        val direction = if (key == KEYCODE_DPAD_RIGHT) 1 else -1
         val next = (brightnessPercent + direction).coerceIn(
             BRIGHTNESS_MIN_PERCENT,
             BRIGHTNESS_MAX_PERCENT,
         )
-        showIndicator(nowMs)
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
         if (next == brightnessPercent) return false
         brightnessPercent = next
         return true
     }
 
-    /** Stop auto-repeat on unmute/release without leaking rocker tails or changing brightness. */
-    fun stopRepeating(nowMs: Long) {
-        if (activeVolumeKey == null) return
-        stopActive()
-        if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+    fun onSliderIdleTimeout(nowMs: Long): Boolean {
+        if (!sliderVisible || nowMs < sliderIdleAtMs) return false
+        closeSlider(nowMs)
+        return true
     }
 
-    /** Direct remote/settings brightness control; works regardless of mute or auto-gesture option. */
+    fun onIndicatorTimeout(nowMs: Long): Boolean {
+        if (!indicatorVisible || sliderVisible) return false
+        if (nowMs < indicatorHideAtMs) return false
+        indicatorVisible = false
+        return true
+    }
+
+    fun openSliderManually(nowMs: Long): Boolean {
+        if (sliderVisible) {
+            sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+            return false
+        }
+        openSlider(nowMs)
+        return true
+    }
+
+    fun stopRepeating(nowMs: Long) {
+        if (activeSliderKey == null) return
+        stopRepeat()
+        if (sliderVisible) sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+    }
+
+    /** Direct remote/settings brightness control; works regardless of mute or option. */
     fun adjustBrightness(delta: Int, nowMs: Long): Int {
         brightnessPercent = (brightnessPercent + delta).coerceIn(
             BRIGHTNESS_MIN_PERCENT,
             BRIGHTNESS_MAX_PERCENT,
         )
-        showIndicator(nowMs)
+        if (sliderVisible) {
+            sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        } else {
+            showIndicator(nowMs)
+        }
         return brightnessPercent
-    }
-
-    fun onCaptureTimeout(nowMs: Long): Boolean {
-        if (!enabled) return false
-        return pruneCaptured(nowMs)
-    }
-
-    fun onIndicatorTimeout(nowMs: Long): Boolean {
-        if (!indicatorVisible || isRepeating) return false
-        if (nowMs < indicatorHideAtMs) return false
-        indicatorVisible = false
-        return true
     }
 
     fun setEnabled(enabled: Boolean, nowMs: Long) {
@@ -234,9 +371,22 @@ internal class BrightnessGestureEngine(
     }
 
     private fun resetState(nowMs: Long, showIndicator: Boolean) {
-        stopActive()
-        capturedVolumes.clear()
-        lastVolumeUpAtMs.clear()
+        muteHeld = false
+        longPressTriggered = false
+        muteDownAtMs = 0L
+        muteLongPressAtMs = 0L
+        muteMaxHoldAtMs = 0L
+        muteAwaitingLostUp = false
+        muteBounceIgnored = false
+        muteBounceAtMs = NO_KEY_TIME_MS
+        lastMuteUpAtMs = NO_KEY_TIME_MS
+        closeGuardUntilMs = 0L
+        suppressedKeys.clear()
+        lastSliderKeyUpAtMs.clear()
+        sliderVisible = false
+        sliderIdleAtMs = 0L
+        activeSliderKey = null
+        repeatStartAtMs = 0L
         brightnessPercent = BRIGHTNESS_MAX_PERCENT
         indicatorVisible = showIndicator
         indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
@@ -245,7 +395,8 @@ internal class BrightnessGestureEngine(
     fun toUi(): BrightnessGestureUiState = BrightnessGestureUiState(
         enabled = enabled,
         brightnessPercent = brightnessPercent,
-        holding = capturedVolumes.isNotEmpty(),
+        holding = muteHeld || sliderVisible,
         indicatorVisible = indicatorVisible,
+        sliderVisible = sliderVisible,
     )
 }

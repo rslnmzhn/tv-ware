@@ -13,10 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Routes filtered VOLUME_UP/DOWN events into the brightness engine. MUTE is never handled here:
- * the system toggles mute normally. When the option is enabled and the system reports the media
- * stream muted, a fresh rocker press is consumed for brightness; otherwise it returns false and
- * volume works normally. Audio state is only read, never changed. No key codes are logged.
+ * Handles MUTE (short = one system mute on release, ~1 s hold = brightness slider) and routes
+ * DPAD/Back/Enter while the slider is open. VOL is never handled and always stays system volume.
+ * Audio is only read for mute diagnostics; the one system mute call happens only on a short MUTE
+ * release. No unrelated key codes are logged or counted.
  */
 class BrightnessMuteController(context: Context) {
     private val appContext = context.applicationContext
@@ -29,38 +29,46 @@ class BrightnessMuteController(context: Context) {
     private val _state = MutableStateFlow(engine.toUi())
     val state: StateFlow<BrightnessGestureUiState> = _state.asStateFlow()
 
-    private var diagnosticVolumeEvents: Int =
-        preferences.getInt(KEY_DIAG_VOLUME_EVENTS, 0)
-    private var diagnosticBrightnessEvents: Int =
-        preferences.getInt(KEY_DIAG_BRIGHTNESS_EVENTS, 0)
-    private var diagnosticVolumePassedEvents: Int =
-        preferences.getInt(KEY_DIAG_VOLUME_PASSED_EVENTS, 0)
+    private var diagnosticMuteEvents: Int =
+        preferences.getInt(KEY_DIAG_MUTE_EVENTS, 0)
+    private var diagnosticMuteShortMutes: Int =
+        preferences.getInt(KEY_DIAG_MUTE_SHORT_MUTES, 0)
+    private var diagnosticMuteSliderOpens: Int =
+        preferences.getInt(KEY_DIAG_MUTE_SLIDER_OPENS, 0)
     private var diagnosticSystemMuted: Boolean = readSystemMuted()
+
+    private val muteLongPressRunnable = Runnable {
+        if (engine.onMuteLongPress(SystemClock.uptimeMillis())) {
+            diagnosticMuteSliderOpens++
+            persistDiagnosticCounters()
+            syncAfterEvent()
+        }
+    }
+
+    private val muteMaxHoldRunnable = Runnable {
+        if (engine.onMuteMaxHold(SystemClock.uptimeMillis())) {
+            syncAfterEvent()
+        }
+    }
 
     private val repeatRunnable = object : Runnable {
         override fun run() {
-            if (!engine.enabled || !engine.isRepeating) return
-            val now = SystemClock.uptimeMillis()
-            val muted = readSystemMuted()
-            diagnosticSystemMuted = muted
-            if (!muted) {
-                engine.stopRepeating(now)
-                publishOverlay()
-                scheduleIndicatorHide()
+            if (!engine.sliderVisible || !engine.canStepNext()) {
+                scheduleSliderIdle()
                 return
             }
+            val now = SystemClock.uptimeMillis()
             engine.onRepeatTick(now)
             publishOverlay()
+            scheduleSliderIdle()
             if (engine.canStepNext()) {
-                mainHandler.postDelayed(this, BRIGHTNESS_STEP_INTERVAL_MS)
-            } else {
-                scheduleIndicatorHide()
+                mainHandler.postDelayed(this, SLIDER_STEP_INTERVAL_MS)
             }
         }
     }
 
-    private val captureTimeoutRunnable = Runnable {
-        if (engine.enabled && engine.onCaptureTimeout(SystemClock.uptimeMillis())) {
+    private val sliderIdleRunnable = Runnable {
+        if (engine.onSliderIdleTimeout(SystemClock.uptimeMillis())) {
             syncAfterEvent()
         }
     }
@@ -71,7 +79,7 @@ class BrightnessMuteController(context: Context) {
             if (engine.onIndicatorTimeout(now)) {
                 publishOverlay()
             }
-            if (engine.indicatorVisible && !engine.isRepeating) {
+            if (engine.indicatorVisible && !engine.sliderVisible) {
                 val remaining = engine.indicatorHideAtMs - now
                 if (remaining > 0L) {
                     mainHandler.postDelayed(this, remaining + 10L)
@@ -82,26 +90,42 @@ class BrightnessMuteController(context: Context) {
 
     fun onKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
-        if (!isBrightnessRockerKeyCode(keyCode)) return false
-        diagnosticVolumeEvents++
-        val now = SystemClock.uptimeMillis()
-        val muted = readSystemMuted()
-        diagnosticSystemMuted = muted
-        val decision = when (event.action) {
-            KeyEvent.ACTION_DOWN -> engine.onVolumeDown(keyCode, now, event.repeatCount, muted)
-            KeyEvent.ACTION_UP -> engine.onVolumeUp(keyCode, now)
-            else -> VolumeKeyDecision.IGNORE
-        }
-        if (decision == VolumeKeyDecision.IGNORE) {
-            diagnosticVolumePassedEvents++
+        val isMuteKey = keyCode == KEYCODE_VOLUME_MUTE
+        if (isMuteKey) {
+            diagnosticMuteEvents++
+            diagnosticSystemMuted = readSystemMuted()
             persistDiagnosticCounters()
-            syncState()
+        } else if (!engine.shouldInspectKey(keyCode)) {
             return false
         }
-        diagnosticBrightnessEvents++
-        persistDiagnosticCounters()
-        syncAfterEvent()
-        return true
+        val now = SystemClock.uptimeMillis()
+        val wasSliderOpen = engine.sliderVisible
+        val decision = when (event.action) {
+            KeyEvent.ACTION_DOWN -> engine.onKeyDown(keyCode, now, event.repeatCount)
+            KeyEvent.ACTION_UP -> engine.onKeyUp(keyCode, now)
+            else -> GestureKeyDecision.IGNORE
+        }
+        if (isMuteKey && !wasSliderOpen && engine.sliderVisible) {
+            diagnosticMuteSliderOpens++
+            persistDiagnosticCounters()
+        }
+        when (decision) {
+            GestureKeyDecision.IGNORE -> {
+                syncState()
+                return false
+            }
+            GestureKeyDecision.SHORT_MUTE -> {
+                diagnosticMuteShortMutes++
+                persistDiagnosticCounters()
+                syncAfterEvent()
+                performNormalMuteOnce()
+                return true
+            }
+            GestureKeyDecision.CONSUME -> {
+                syncAfterEvent()
+                return true
+            }
+        }
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -126,8 +150,12 @@ class BrightnessMuteController(context: Context) {
         mainHandler.removeCallbacks(repeatRunnable)
         engine.stopRepeating(now)
         engine.adjustBrightness(delta, now)
-        scheduleIndicatorHide()
-        publishOverlay()
+        syncAfterEvent()
+    }
+
+    fun openBrightnessSlider() {
+        engine.openSliderManually(SystemClock.uptimeMillis())
+        syncAfterEvent()
     }
 
     fun dumpDiagnostics(writer: PrintWriter) {
@@ -137,18 +165,19 @@ class BrightnessMuteController(context: Context) {
         writer.println("brightness_mute:")
         writer.println("  option_enabled=${ui.enabled}")
         writer.println("  brightness_percent=${ui.brightnessPercent}")
+        writer.println("  slider_open=${ui.sliderVisible}")
         writer.println("  system_muted=${readSystemMuted()}")
         writer.println("  stream_music_volume=${volume?.toString() ?: "unavailable"}")
-        writer.println("  vol_events=${ui.diagnosticVolumeEvents}")
-        writer.println("  vol_brightness_events=${ui.diagnosticBrightnessEvents}")
-        writer.println("  vol_volume_passed_events=${ui.diagnosticVolumePassedEvents}")
+        writer.println("  mute_events=${ui.diagnosticMuteEvents}")
+        writer.println("  mute_short_mutes=${ui.diagnosticMuteShortMutes}")
+        writer.println("  mute_slider_opens=${ui.diagnosticMuteSliderOpens}")
     }
 
     private fun persistDiagnosticCounters() {
         preferences.edit()
-            .putInt(KEY_DIAG_VOLUME_EVENTS, diagnosticVolumeEvents)
-            .putInt(KEY_DIAG_BRIGHTNESS_EVENTS, diagnosticBrightnessEvents)
-            .putInt(KEY_DIAG_VOLUME_PASSED_EVENTS, diagnosticVolumePassedEvents)
+            .putInt(KEY_DIAG_MUTE_EVENTS, diagnosticMuteEvents)
+            .putInt(KEY_DIAG_MUTE_SHORT_MUTES, diagnosticMuteShortMutes)
+            .putInt(KEY_DIAG_MUTE_SLIDER_OPENS, diagnosticMuteSliderOpens)
             .apply()
     }
 
@@ -174,42 +203,68 @@ class BrightnessMuteController(context: Context) {
         return runCatching { manager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
     }
 
+    private fun performNormalMuteOnce() {
+        val manager = audioManager ?: return
+        runCatching {
+            manager.adjustSuggestedStreamVolume(
+                AudioManager.ADJUST_TOGGLE_MUTE,
+                AudioManager.USE_DEFAULT_STREAM_TYPE,
+                AudioManager.FLAG_SHOW_UI,
+            )
+        }
+    }
+
     private fun syncAfterEvent() {
         val now = SystemClock.uptimeMillis()
+        mainHandler.removeCallbacks(muteLongPressRunnable)
+        if (engine.isMuteLongPressPending) {
+            val remaining = engine.muteLongPressAtMs - now
+            mainHandler.postDelayed(muteLongPressRunnable, remaining.coerceAtLeast(1L))
+        }
+        mainHandler.removeCallbacks(muteMaxHoldRunnable)
+        if (engine.muteHeld) {
+            val remaining = engine.muteMaxHoldAtMs - now
+            mainHandler.postDelayed(muteMaxHoldRunnable, remaining.coerceAtLeast(1L))
+        }
         mainHandler.removeCallbacks(repeatRunnable)
         if (engine.canStepNext()) {
             val remaining = engine.repeatStartAtMs - now
             mainHandler.postDelayed(
                 repeatRunnable,
-                if (remaining > 0L) remaining else BRIGHTNESS_STEP_INTERVAL_MS,
+                if (remaining > 0L) remaining else SLIDER_STEP_INTERVAL_MS,
             )
         }
-        mainHandler.removeCallbacks(captureTimeoutRunnable)
-        val expiry = engine.nextCaptureTimeoutAtMs()
-        if (expiry > 0L) {
-            mainHandler.postDelayed(captureTimeoutRunnable, (expiry - now).coerceAtLeast(1L))
-        }
+        scheduleSliderIdle()
         scheduleIndicatorHide()
         publishOverlay()
     }
 
+    private fun scheduleSliderIdle() {
+        mainHandler.removeCallbacks(sliderIdleRunnable)
+        if (!engine.sliderVisible) return
+        val delay = (engine.sliderIdleAtMs - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+        mainHandler.postDelayed(sliderIdleRunnable, delay)
+    }
+
     private fun scheduleIndicatorHide() {
         mainHandler.removeCallbacks(indicatorHideRunnable)
-        if (!engine.indicatorVisible || engine.isRepeating) return
+        if (!engine.indicatorVisible || engine.sliderVisible) return
         val delay = (engine.indicatorHideAtMs - SystemClock.uptimeMillis()).coerceAtLeast(0L)
         mainHandler.postDelayed(indicatorHideRunnable, delay + 10L)
     }
 
     private fun cancelAllTimers() {
+        mainHandler.removeCallbacks(muteLongPressRunnable)
+        mainHandler.removeCallbacks(muteMaxHoldRunnable)
         mainHandler.removeCallbacks(repeatRunnable)
-        mainHandler.removeCallbacks(captureTimeoutRunnable)
+        mainHandler.removeCallbacks(sliderIdleRunnable)
         mainHandler.removeCallbacks(indicatorHideRunnable)
     }
 
     private fun currentUi(): BrightnessGestureUiState = engine.toUi().copy(
-        diagnosticVolumeEvents = diagnosticVolumeEvents,
-        diagnosticBrightnessEvents = diagnosticBrightnessEvents,
-        diagnosticVolumePassedEvents = diagnosticVolumePassedEvents,
+        diagnosticMuteEvents = diagnosticMuteEvents,
+        diagnosticMuteShortMutes = diagnosticMuteShortMutes,
+        diagnosticMuteSliderOpens = diagnosticMuteSliderOpens,
         diagnosticSystemMuted = diagnosticSystemMuted,
     )
 
@@ -220,10 +275,11 @@ class BrightnessMuteController(context: Context) {
     private fun publishOverlay() {
         val ui = currentUi()
         _state.value = ui
-        if (ui.brightnessPercent < BRIGHTNESS_MAX_PERCENT || ui.indicatorVisible) {
+        if (ui.brightnessPercent < BRIGHTNESS_MAX_PERCENT || ui.indicatorVisible || ui.sliderVisible) {
             SleepTimerAccessibilityService.updateBrightnessOverlay(
                 percent = ui.brightnessPercent,
                 showIndicator = ui.indicatorVisible,
+                showSlider = ui.sliderVisible,
             )
         } else {
             SleepTimerAccessibilityService.hideBrightnessOverlay()
@@ -233,8 +289,8 @@ class BrightnessMuteController(context: Context) {
     private companion object {
         const val PREFS_NAME = "brightness_mute"
         const val KEY_ENABLED = "enabled"
-        const val KEY_DIAG_VOLUME_EVENTS = "diag_vol_events"
-        const val KEY_DIAG_BRIGHTNESS_EVENTS = "diag_vol_brightness_events"
-        const val KEY_DIAG_VOLUME_PASSED_EVENTS = "diag_vol_passed_events"
+        const val KEY_DIAG_MUTE_EVENTS = "diag_mute_events"
+        const val KEY_DIAG_MUTE_SHORT_MUTES = "diag_mute_short_mutes"
+        const val KEY_DIAG_MUTE_SLIDER_OPENS = "diag_mute_slider_opens"
     }
 }
