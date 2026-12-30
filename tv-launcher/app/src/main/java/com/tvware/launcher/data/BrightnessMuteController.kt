@@ -90,6 +90,7 @@ class BrightnessMuteController(context: Context) {
 
     fun onKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
+        if (keyCode == KEYCODE_VOLUME_UP || keyCode == KEYCODE_VOLUME_DOWN) return false
         val isMuteKey = keyCode == KEYCODE_VOLUME_MUTE
         if (isMuteKey) {
             diagnosticMuteEvents++

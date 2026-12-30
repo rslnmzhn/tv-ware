@@ -7,6 +7,8 @@ import org.junit.Test
 
 class BrightnessGestureTest {
     private val mute = KEYCODE_VOLUME_MUTE
+    private val volUp = KEYCODE_VOLUME_UP
+    private val volDown = KEYCODE_VOLUME_DOWN
     private val left = KEYCODE_DPAD_LEFT
     private val right = KEYCODE_DPAD_RIGHT
     private val center = KEYCODE_DPAD_CENTER
@@ -30,19 +32,36 @@ class BrightnessGestureTest {
     fun volumeRockerAndOtherKeysOutsideSliderAreIgnored() {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val t = 1_000_000L
-        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(24, t, 0)) // VOLUME_UP
-        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(24, t + 50))
-        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(25, t + 100, 0)) // VOLUME_DOWN
-        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(25, t + 150))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volUp, t, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volUp, t + 50))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volDown, t + 100, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volDown, t + 150))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, t + 200, 0))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, t + 250))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(center, t + 300, 0))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(center, t + 350))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(back, t + 400, 0))
         assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(back, t + 450))
+        // VOL stays system volume even while the slider is open.
+        assertTrue(engine.openSliderManually(t + 500))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volUp, t + 550, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volUp, t + 551, 1))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volUp, t + 555))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volDown, t + 560, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volDown, t + 565))
+        assertFalse(engine.isSuppressed(volUp))
+        assertFalse(engine.isSuppressed(volDown))
+        assertTrue(engine.onSliderIdleTimeout(t + 500 + idleTimeout))
+        val afterGuard = t + 500 + idleTimeout + 100
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(left, afterGuard, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(left, afterGuard + 50))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(center, afterGuard + 100, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(center, afterGuard + 150))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(back, afterGuard + 200, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(back, afterGuard + 250))
         assertEquals(100, engine.brightnessPercent)
         assertFalse(engine.sliderVisible)
-        assertTrue(engine.shouldInspectKey(mute) == false)
+        assertFalse(engine.shouldInspectKey(mute))
     }
 
     @Test
@@ -240,11 +259,16 @@ class BrightnessGestureTest {
         openWithMute(engine, t)
         val openAt = t + longPress + 100
         // Up/Down and arbitrary keys are swallowed while open.
-        for (key in listOf(20, 19, 4, 85, 24, 25)) {
-            if (key == back) continue
+        for (key in listOf(20, 19, 85, 12)) {
             assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(key, openAt, 0))
             assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(key, openAt + 20))
         }
+        // VOL is explicitly never intercepted or suppressed.
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volUp, openAt + 30, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volUp, openAt + 31, 1))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volUp, openAt + 35))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyDown(volDown, openAt + 40, 0))
+        assertEquals(GestureKeyDecision.IGNORE, engine.onKeyUp(volDown, openAt + 45))
         // Left held, slider auto-closes by timeout; repeats and UP still consumed.
         val leftAt = openAt + 100
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, leftAt, 0))

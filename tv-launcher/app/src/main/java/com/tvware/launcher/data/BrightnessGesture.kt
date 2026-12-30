@@ -14,6 +14,8 @@ internal const val MUTE_KEY_DEBOUNCE_MS = 40L
 internal const val MUTE_BOUNCE_TIMEOUT_MS = 500L
 
 internal const val KEYCODE_VOLUME_MUTE = 164
+internal const val KEYCODE_VOLUME_UP = 24
+internal const val KEYCODE_VOLUME_DOWN = 25
 internal const val KEYCODE_DPAD_LEFT = 21
 internal const val KEYCODE_DPAD_RIGHT = 22
 internal const val KEYCODE_DPAD_CENTER = 23
@@ -248,6 +250,9 @@ internal class BrightnessGestureEngine(
     }
 
     fun onKeyDown(keyCode: Int, nowMs: Long, repeatCount: Int): GestureKeyDecision {
+        if (keyCode == KEYCODE_VOLUME_UP || keyCode == KEYCODE_VOLUME_DOWN) {
+            return GestureKeyDecision.IGNORE
+        }
         if (keyCode == KEYCODE_VOLUME_MUTE) return onMuteDown(nowMs, repeatCount)
         if (isSuppressed(keyCode)) return GestureKeyDecision.CONSUME
         if (!sliderVisible) {
@@ -277,6 +282,9 @@ internal class BrightnessGestureEngine(
     }
 
     fun onKeyUp(keyCode: Int, nowMs: Long): GestureKeyDecision {
+        if (keyCode == KEYCODE_VOLUME_UP || keyCode == KEYCODE_VOLUME_DOWN) {
+            return GestureKeyDecision.IGNORE
+        }
         if (keyCode == KEYCODE_VOLUME_MUTE) return onMuteUp(nowMs)
         val wasSuppressed = suppressedKeys.remove(keyCode)
         if (activeSliderKey == keyCode) stopRepeat()
