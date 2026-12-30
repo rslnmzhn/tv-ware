@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import com.tvware.launcher.sleep.SleepTimerAccessibilityService
+import java.io.PrintWriter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,10 +29,13 @@ class BrightnessMuteController(context: Context) {
     private val _state = MutableStateFlow(engine.toUi())
     val state: StateFlow<BrightnessGestureUiState> = _state.asStateFlow()
 
-    private var diagnosticVolumeEvents: Int = 0
-    private var diagnosticBrightnessEvents: Int = 0
-    private var diagnosticVolumePassedEvents: Int = 0
-    private var diagnosticSystemMuted: Boolean = false
+    private var diagnosticVolumeEvents: Int =
+        preferences.getInt(KEY_DIAG_VOLUME_EVENTS, 0)
+    private var diagnosticBrightnessEvents: Int =
+        preferences.getInt(KEY_DIAG_BRIGHTNESS_EVENTS, 0)
+    private var diagnosticVolumePassedEvents: Int =
+        preferences.getInt(KEY_DIAG_VOLUME_PASSED_EVENTS, 0)
+    private var diagnosticSystemMuted: Boolean = readSystemMuted()
 
     private val repeatRunnable = object : Runnable {
         override fun run() {
@@ -90,10 +94,12 @@ class BrightnessMuteController(context: Context) {
         }
         if (decision == VolumeKeyDecision.IGNORE) {
             diagnosticVolumePassedEvents++
+            persistDiagnosticCounters()
             syncState()
             return false
         }
         diagnosticBrightnessEvents++
+        persistDiagnosticCounters()
         syncAfterEvent()
         return true
     }
@@ -112,6 +118,38 @@ class BrightnessMuteController(context: Context) {
         engine.resetToFull(SystemClock.uptimeMillis(), showIndicator = true)
         publishOverlay()
         scheduleIndicatorHide()
+    }
+
+    fun adjustBrightnessBy(delta: Int) {
+        if (delta == 0) return
+        val now = SystemClock.uptimeMillis()
+        mainHandler.removeCallbacks(repeatRunnable)
+        engine.stopRepeating(now)
+        engine.adjustBrightness(delta, now)
+        scheduleIndicatorHide()
+        publishOverlay()
+    }
+
+    fun dumpDiagnostics(writer: PrintWriter) {
+        val ui = state.value
+        val volume = runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) }
+            .getOrNull()
+        writer.println("brightness_mute:")
+        writer.println("  option_enabled=${ui.enabled}")
+        writer.println("  brightness_percent=${ui.brightnessPercent}")
+        writer.println("  system_muted=${readSystemMuted()}")
+        writer.println("  stream_music_volume=${volume?.toString() ?: "unavailable"}")
+        writer.println("  vol_events=${ui.diagnosticVolumeEvents}")
+        writer.println("  vol_brightness_events=${ui.diagnosticBrightnessEvents}")
+        writer.println("  vol_volume_passed_events=${ui.diagnosticVolumePassedEvents}")
+    }
+
+    private fun persistDiagnosticCounters() {
+        preferences.edit()
+            .putInt(KEY_DIAG_VOLUME_EVENTS, diagnosticVolumeEvents)
+            .putInt(KEY_DIAG_BRIGHTNESS_EVENTS, diagnosticBrightnessEvents)
+            .putInt(KEY_DIAG_VOLUME_PASSED_EVENTS, diagnosticVolumePassedEvents)
+            .apply()
     }
 
     fun refreshMuteDiagnostic() {
@@ -195,5 +233,8 @@ class BrightnessMuteController(context: Context) {
     private companion object {
         const val PREFS_NAME = "brightness_mute"
         const val KEY_ENABLED = "enabled"
+        const val KEY_DIAG_VOLUME_EVENTS = "diag_vol_events"
+        const val KEY_DIAG_BRIGHTNESS_EVENTS = "diag_vol_brightness_events"
+        const val KEY_DIAG_VOLUME_PASSED_EVENTS = "diag_vol_passed_events"
     }
 }

@@ -267,6 +267,18 @@ class BrightnessGestureTest {
     }
 
     @Test
+    fun directBrightnessControlClampsAndWorksRegardlessOfOptionOrMute() {
+        val engine = BrightnessGestureEngine(initialEnabled = false)
+        val t = 12_000_000L
+        assertEquals(99, engine.adjustBrightness(-1, t))
+        assertTrue(engine.indicatorVisible)
+        assertEquals(BRIGHTNESS_MIN_PERCENT, engine.adjustBrightness(-500, t + 10))
+        assertEquals(16, engine.adjustBrightness(1, t + 20))
+        assertEquals(BRIGHTNESS_MAX_PERCENT, engine.adjustBrightness(500, t + 30))
+        assertTrue(engine.onIndicatorTimeout(t + 30 + hideDelay))
+    }
+
+    @Test
     fun brightnessOverlayOpacityIsSafeAndClamped() {
         assertEquals(0f, brightnessOverlayAlpha(100), 0.0001f)
         assertEquals(0.5f, brightnessOverlayAlpha(50), 0.0001f)

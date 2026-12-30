@@ -197,6 +197,16 @@ internal class BrightnessGestureEngine(
         if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
     }
 
+    /** Direct remote/settings brightness control; works regardless of mute or auto-gesture option. */
+    fun adjustBrightness(delta: Int, nowMs: Long): Int {
+        brightnessPercent = (brightnessPercent + delta).coerceIn(
+            BRIGHTNESS_MIN_PERCENT,
+            BRIGHTNESS_MAX_PERCENT,
+        )
+        showIndicator(nowMs)
+        return brightnessPercent
+    }
+
     fun onCaptureTimeout(nowMs: Long): Boolean {
         if (!enabled) return false
         return pruneCaptured(nowMs)

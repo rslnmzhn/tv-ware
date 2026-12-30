@@ -20,6 +20,8 @@ import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
 import com.tvware.launcher.data.isBrightnessRockerKeyCode
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import kotlin.math.roundToInt
 
 /**
@@ -51,6 +53,16 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
+
+    override fun dump(fd: FileDescriptor?, writer: PrintWriter?, args: Array<out String>?) {
+        if (writer == null) return
+        val controller = (applicationContext as? LauncherApp)?.brightnessMute
+        if (controller == null) {
+            writer.println("brightness_mute: controller=unavailable")
+            return
+        }
+        controller.dumpDiagnostics(writer)
+    }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!isBrightnessRockerKeyCode(event.keyCode)) return false

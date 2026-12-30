@@ -318,6 +318,14 @@ fun SettingsScreen(
                                 ),
                             )
                             ActionChip(
+                                label = "-1%",
+                                onClick = { brightnessApp.brightnessMute.adjustBrightnessBy(-1) },
+                            )
+                            ActionChip(
+                                label = "+1%",
+                                onClick = { brightnessApp.brightnessMute.adjustBrightnessBy(1) },
+                            )
+                            ActionChip(
                                 label = "Вкл",
                                 onClick = { brightnessApp.brightnessMute.setEnabled(true) },
                                 active = brightnessState.enabled,
@@ -339,6 +347,14 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Normal,
                                 color = LauncherColors.TextMuted,
                                 fontFeatureSettings = "tnum",
+                            ),
+                        )
+                        Text(
+                            text = "На Android TV качелька громкости обрабатывается системой до Accessibility; резерв — кнопки -1% / +1%.",
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = LauncherColors.TextMuted,
                             ),
                         )
 
