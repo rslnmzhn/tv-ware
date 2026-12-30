@@ -10,31 +10,50 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
 import com.tvware.launcher.LauncherApp
+import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
+import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
+import com.tvware.launcher.data.isBrightnessGestureKeyCode
+import kotlin.math.roundToInt
 
 /**
  * User-enabled automation service. It never retrieves window content, never registers a
- * window-content capability and ignores all accessibility events; it only performs HOME
- * and LOCK_SCREEN global actions on timer expiry and displays a small pre-sleep banner.
+ * window-content capability and ignores all accessibility events. With key-event filtering
+ * enabled it inspects only VOLUME_MUTE (KEYCODE_MUTE, volume up/down and all other keys are
+ * passed through untouched and never logged), performs HOME/LOCK_SCREEN on sleep-timer
+ * expiry, and renders non-interactive accessibility overlays for warnings and soft dimming.
  */
 class SleepTimerAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var warningView: TextView? = null
     private var lastText: String? = null
+    private var dimView: View? = null
+    private var dimAlpha: Int = -1
+    private var indicatorView: TextView? = null
+    private var lastIndicatorText: String? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        (applicationContext as? LauncherApp)?.sleepTimer?.onAccessibilityConnected()
+        val app = applicationContext as? LauncherApp
+        app?.sleepTimer?.onAccessibilityConnected()
+        app?.brightnessMute?.onAccessibilityConnected()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!isBrightnessGestureKeyCode(event.keyCode)) return false
+        return (applicationContext as? LauncherApp)?.brightnessMute?.onMuteKeyEvent(event) == true
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         detach()
@@ -48,8 +67,11 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
     private fun detach() {
         hideWarningOverlayInternal()
+        removeBrightnessOverlaysNow()
         if (instance === this) instance = null
-        (applicationContext as? LauncherApp)?.sleepTimer?.onAccessibilityDisconnected()
+        val app = applicationContext as? LauncherApp
+        app?.sleepTimer?.onAccessibilityDisconnected()
+        app?.brightnessMute?.onServiceDisconnected()
     }
 
     fun performHomeAction(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -96,6 +118,115 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun updateBrightnessOverlayInternal(percent: Int, showIndicator: Boolean) {
+        mainHandler.post {
+            if (instance !== this) return@post
+            val windowManager = getSystemService(WindowManager::class.java) ?: return@post
+            if (percent < BRIGHTNESS_MAX_PERCENT) {
+                val alphaByte = (brightnessOverlayAlpha(percent) * 255f)
+                    .roundToInt()
+                    .coerceIn(0, 255)
+                val view = dimView ?: View(this).also { created ->
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                    }
+                    runCatching { windowManager.addView(created, params) }
+                        .onSuccess {
+                            dimView = created
+                            dimAlpha = -1
+                        }
+                }
+                if (dimView === view && dimAlpha != alphaByte) {
+                    dimAlpha = alphaByte
+                    view.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
+                }
+            } else {
+                removeDimView(windowManager)
+            }
+
+            if (showIndicator) {
+                val text = "Яркость $percent%"
+                val view = indicatorView ?: createIndicatorView().also { created ->
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        y = dp(96)
+                    }
+                    runCatching { windowManager.addView(created, params) }
+                        .onSuccess {
+                            indicatorView = created
+                            lastIndicatorText = null
+                        }
+                }
+                if (indicatorView === view && lastIndicatorText != text) {
+                    lastIndicatorText = text
+                    view.text = text
+                }
+            } else {
+                removeIndicatorView(windowManager)
+            }
+        }
+    }
+
+    fun removeBrightnessOverlaysInternal() {
+        mainHandler.post { removeBrightnessOverlaysNow() }
+    }
+
+    private fun removeBrightnessOverlaysNow() {
+        val windowManager = getSystemService(WindowManager::class.java)
+        if (windowManager != null) {
+            removeDimView(windowManager)
+            removeIndicatorView(windowManager)
+        } else {
+            dimView = null
+            dimAlpha = -1
+            indicatorView = null
+            lastIndicatorText = null
+        }
+    }
+
+    private fun removeDimView(windowManager: WindowManager) {
+        dimView?.let { view -> runCatching { windowManager.removeView(view) } }
+        dimView = null
+        dimAlpha = -1
+    }
+
+    private fun removeIndicatorView(windowManager: WindowManager) {
+        indicatorView?.let { view -> runCatching { windowManager.removeView(view) } }
+        indicatorView = null
+        lastIndicatorText = null
+    }
+
+    private fun createIndicatorView(): TextView = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(26), dp(10), dp(26), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(Color.argb(205, 0, 0, 0))
+        }
+    }
+
     private fun createWarningView(): TextView = TextView(this).apply {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
@@ -127,5 +258,13 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         fun performHome(): Boolean = instance?.performHomeAction() == true
 
         fun performLockScreen(): Boolean = instance?.performLockScreenAction() == true
+
+        fun updateBrightnessOverlay(percent: Int, showIndicator: Boolean) {
+            instance?.updateBrightnessOverlayInternal(percent, showIndicator)
+        }
+
+        fun hideBrightnessOverlay() {
+            instance?.removeBrightnessOverlaysInternal()
+        }
     }
 }

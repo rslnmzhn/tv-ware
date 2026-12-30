@@ -2,6 +2,7 @@ package com.tvware.launcher
 
 import android.app.Application
 import com.tvware.launcher.data.AppRepository
+import com.tvware.launcher.data.BrightnessMuteController
 import com.tvware.launcher.data.IconCache
 import com.tvware.launcher.data.LauncherPreferences
 import com.tvware.launcher.data.LauncherUpdater
@@ -22,6 +23,7 @@ class LauncherApp : Application() {
     val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(this) }
     val mediaMonitor: MediaMonitor by lazy { MediaMonitor(this, appScope) }
     val sleepTimer: SleepTimerController by lazy { SleepTimerController(this) }
+    val brightnessMute: BrightnessMuteController by lazy { BrightnessMuteController(this) }
     val launcherUpdater: LauncherUpdater by lazy { LauncherUpdater(this) }
 
     @Volatile

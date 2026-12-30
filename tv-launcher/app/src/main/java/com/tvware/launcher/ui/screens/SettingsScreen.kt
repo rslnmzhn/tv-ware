@@ -30,16 +30,19 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BackgroundMediaKind
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.MediaScreenBackground
@@ -62,6 +65,8 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val brightnessApp = LocalContext.current.applicationContext as LauncherApp
+    val brightnessState by brightnessApp.brightnessMute.state.collectAsStateWithLifecycle()
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -295,6 +300,35 @@ fun SettingsScreen(
                                     onMediaScreenBackgroundChange(MediaScreenBackground.ARTWORK)
                                 },
                                 active = uiState.mediaScreenBackground == MediaScreenBackground.ARTWORK,
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Яркость Mute: ${brightnessState.brightnessPercent}%",
+                                style = TextStyle(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = LauncherColors.TextSecondary,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
+                            ActionChip(
+                                label = "Вкл",
+                                onClick = { brightnessApp.brightnessMute.setEnabled(true) },
+                                active = brightnessState.enabled,
+                            )
+                            ActionChip(
+                                label = "Выкл",
+                                onClick = { brightnessApp.brightnessMute.setEnabled(false) },
+                                active = !brightnessState.enabled,
+                            )
+                            ActionChip(
+                                label = "100%",
+                                onClick = { brightnessApp.brightnessMute.resetToFull() },
                             )
                         }
 
