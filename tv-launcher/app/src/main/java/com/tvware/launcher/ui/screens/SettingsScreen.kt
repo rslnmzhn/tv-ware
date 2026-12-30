@@ -308,7 +308,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Яркость Mute: ${brightnessState.brightnessPercent}%",
+                                text = "Mute+громкость: ${brightnessState.brightnessPercent}%",
                                 style = TextStyle(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Normal,

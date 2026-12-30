@@ -12,9 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Handles the accessibility service's filtered VOLUME_MUTE events. Short press performs one
- * normal system mute toggle; holding past the threshold only slows brightness via a black
- * accessibility overlay and never touches audio. No key codes are logged.
+ * Routes the accessibility service's filtered key events into the MUTE-modifier engine.
+ * Only VOLUME_MUTE and (while modified/captured) VOLUME_UP/DOWN are consumed; standalone
+ * volume keys return false and pass through untouched. No key codes are logged.
  */
 class BrightnessMuteController(context: Context) {
     private val appContext = context.applicationContext
@@ -27,44 +27,23 @@ class BrightnessMuteController(context: Context) {
     private val _state = MutableStateFlow(engine.toUi())
     val state: StateFlow<BrightnessGestureUiState> = _state.asStateFlow()
 
-    private var thresholdScheduled = false
-
-    private val thresholdRunnable: Runnable = Runnable {
-        thresholdScheduled = false
-        if (!engine.enabled) return@Runnable
-        val now = SystemClock.uptimeMillis()
-        if (!engine.onHoldThreshold(now)) {
-            if (engine.enabled && !engine.dimming && engine.pendingShortPress) {
-                val remaining = engine.downAtMs + BRIGHTNESS_HOLD_THRESHOLD_MS - now
-                mainHandler.postDelayed(thresholdRunnable, remaining.coerceAtLeast(1L))
-                thresholdScheduled = true
-            }
-            return@Runnable
-        }
-        scheduleIndicatorHide()
-        scheduleStepIfNeeded()
-        scheduleMaxHold()
-        publishOverlay()
-    }
-
-    private val stepRunnable = object : Runnable {
+    private val repeatRunnable = object : Runnable {
         override fun run() {
-            if (!engine.enabled || !engine.dimming) return
-            if (engine.onStepTick(SystemClock.uptimeMillis())) {
-                publishOverlay()
-            }
-            if (engine.dimming && engine.brightnessPercent > BRIGHTNESS_MIN_PERCENT) {
+            if (!engine.enabled || !engine.isRepeating) return
+            val now = SystemClock.uptimeMillis()
+            engine.onRepeatTick(now)
+            publishOverlay()
+            if (engine.canStepNext()) {
                 mainHandler.postDelayed(this, BRIGHTNESS_STEP_INTERVAL_MS)
+            } else {
+                scheduleIndicatorHide()
             }
         }
     }
 
     private val maxHoldRunnable = Runnable {
-        if (!engine.enabled) return@Runnable
-        if (engine.onMaxHold(SystemClock.uptimeMillis())) {
-            mainHandler.removeCallbacks(stepRunnable)
-            scheduleIndicatorHide()
-            publishOverlay()
+        if (engine.enabled && engine.onMaxHold(SystemClock.uptimeMillis())) {
+            syncAfterEvent()
         }
     }
 
@@ -74,7 +53,7 @@ class BrightnessMuteController(context: Context) {
             if (engine.onIndicatorTimeout(now)) {
                 publishOverlay()
             }
-            if (engine.indicatorVisible && !engine.dimming) {
+            if (engine.indicatorVisible && !engine.isRepeating) {
                 val remaining = engine.indicatorHideAtMs - now
                 if (remaining > 0L) {
                     mainHandler.postDelayed(this, remaining + 10L)
@@ -83,63 +62,46 @@ class BrightnessMuteController(context: Context) {
         }
     }
 
-    fun onMuteKeyEvent(event: KeyEvent): Boolean {
-        if (!isBrightnessGestureKeyCode(event.keyCode)) return false
+    fun onKeyEvent(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        if (!isBrightnessGestureKeyCode(keyCode)) return false
         if (!engine.enabled) return false
         val now = SystemClock.uptimeMillis()
-        return when (event.action) {
-            KeyEvent.ACTION_DOWN -> {
-                val decision = engine.onKeyDown(now, event.downTime, event.repeatCount)
-                if (decision == MuteKeyDecision.CONSUME) {
-                    if (event.repeatCount == 0 && engine.pendingShortPress && !thresholdScheduled) {
-                        mainHandler.removeCallbacks(thresholdRunnable)
-                        mainHandler.postDelayed(thresholdRunnable, BRIGHTNESS_HOLD_THRESHOLD_MS)
-                        thresholdScheduled = true
-                    }
-                    publishOverlay()
-                }
-                decision == MuteKeyDecision.CONSUME
+        val decision = when (keyCode) {
+            BRIGHTNESS_MUTE_KEYCODE -> when (event.action) {
+                KeyEvent.ACTION_DOWN -> engine.onMuteDown(now, event.repeatCount)
+                KeyEvent.ACTION_UP -> engine.onMuteUp(now)
+                else -> MuteKeyDecision.IGNORE
             }
 
-            KeyEvent.ACTION_UP -> {
-                mainHandler.removeCallbacks(thresholdRunnable)
-                thresholdScheduled = false
-                when (engine.onKeyUp(now)) {
-                    MuteKeyDecision.CONSUME -> {
-                        mainHandler.removeCallbacks(stepRunnable)
-                        mainHandler.removeCallbacks(maxHoldRunnable)
-                        scheduleIndicatorHide()
-                        publishOverlay()
-                        true
-                    }
-
-                    MuteKeyDecision.SHORT_MUTE -> {
-                        mainHandler.removeCallbacks(stepRunnable)
-                        mainHandler.removeCallbacks(maxHoldRunnable)
-                        publishOverlay()
-                        performNormalMuteOnce()
-                        true
-                    }
-
-                    MuteKeyDecision.IGNORE -> false
-                }
+            BRIGHTNESS_VOLUME_UP_KEYCODE,
+            BRIGHTNESS_VOLUME_DOWN_KEYCODE -> when (event.action) {
+                KeyEvent.ACTION_DOWN -> engine.onVolumeDown(keyCode, now, event.repeatCount)
+                KeyEvent.ACTION_UP -> engine.onVolumeUp(keyCode, now)
+                else -> MuteKeyDecision.IGNORE
             }
 
-            else -> false
+            else -> MuteKeyDecision.IGNORE
         }
+        if (decision == MuteKeyDecision.IGNORE) return false
+        syncAfterEvent()
+        if (decision == MuteKeyDecision.SHORT_MUTE) {
+            performNormalMuteOnce()
+        }
+        return true
     }
 
     fun setEnabled(enabled: Boolean) {
         if (engine.enabled == enabled) return
         preferences.edit().putBoolean(KEY_ENABLED, enabled).apply()
-        cancelGestureTimers()
+        cancelAllTimers()
         engine.setEnabled(enabled, SystemClock.uptimeMillis())
         publishOverlay()
         if (engine.indicatorVisible) scheduleIndicatorHide()
     }
 
     fun resetToFull() {
-        cancelGestureTimers()
+        cancelAllTimers()
         engine.resetToFull(SystemClock.uptimeMillis(), showIndicator = true)
         publishOverlay()
         scheduleIndicatorHide()
@@ -151,37 +113,37 @@ class BrightnessMuteController(context: Context) {
     }
 
     fun onServiceDisconnected() {
-        cancelGestureTimers()
+        cancelAllTimers()
         engine.onServiceDisconnected(SystemClock.uptimeMillis())
         publishOverlay()
     }
 
-    private fun scheduleStepIfNeeded() {
-        mainHandler.removeCallbacks(stepRunnable)
-        if (engine.dimming && engine.brightnessPercent > BRIGHTNESS_MIN_PERCENT) {
-            mainHandler.postDelayed(stepRunnable, BRIGHTNESS_STEP_INTERVAL_MS)
+    private fun syncAfterEvent() {
+        val now = SystemClock.uptimeMillis()
+        mainHandler.removeCallbacks(repeatRunnable)
+        if (engine.canStepNext()) {
+            mainHandler.postDelayed(repeatRunnable, BRIGHTNESS_STEP_INTERVAL_MS)
         }
-    }
-
-    private fun scheduleMaxHold() {
         mainHandler.removeCallbacks(maxHoldRunnable)
-        val delay = (engine.maxHoldAtMs - SystemClock.uptimeMillis()).coerceAtLeast(0L)
-        mainHandler.postDelayed(maxHoldRunnable, delay)
+        if (engine.muteHeld) {
+            val remaining = (engine.maxHoldAtMs - now).coerceAtLeast(1L)
+            mainHandler.postDelayed(maxHoldRunnable, remaining)
+        }
+        scheduleIndicatorHide()
+        publishOverlay()
     }
 
     private fun scheduleIndicatorHide() {
         mainHandler.removeCallbacks(indicatorHideRunnable)
-        if (!engine.indicatorVisible || engine.dimming) return
+        if (!engine.indicatorVisible || engine.isRepeating) return
         val delay = (engine.indicatorHideAtMs - SystemClock.uptimeMillis()).coerceAtLeast(0L)
         mainHandler.postDelayed(indicatorHideRunnable, delay + 10L)
     }
 
-    private fun cancelGestureTimers() {
-        mainHandler.removeCallbacks(thresholdRunnable)
-        mainHandler.removeCallbacks(stepRunnable)
+    private fun cancelAllTimers() {
+        mainHandler.removeCallbacks(repeatRunnable)
         mainHandler.removeCallbacks(maxHoldRunnable)
         mainHandler.removeCallbacks(indicatorHideRunnable)
-        thresholdScheduled = false
     }
 
     private fun publishOverlay() {

@@ -25,9 +25,11 @@ import kotlin.math.roundToInt
 /**
  * User-enabled automation service. It never retrieves window content, never registers a
  * window-content capability and ignores all accessibility events. With key-event filtering
- * enabled it inspects only VOLUME_MUTE (KEYCODE_MUTE, volume up/down and all other keys are
- * passed through untouched and never logged), performs HOME/LOCK_SCREEN on sleep-timer
- * expiry, and renders non-interactive accessibility overlays for warnings and soft dimming.
+ * enabled it inspects only VOLUME_MUTE and VOLUME_UP/DOWN (KEYCODE_MUTE, other keys and
+ * standalone volume keys are passed through untouched and nothing is logged): MUTE held as
+ * a modifier makes the volume rocker dim the screen, short MUTE is a normal mute, and
+ * HOME/LOCK_SCREEN run on sleep-timer expiry. Overlays are non-interactive accessibility
+ * layers for pre-sleep warnings, soft dimming and the brightness percentage indicator.
  */
 class SleepTimerAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -52,7 +54,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!isBrightnessGestureKeyCode(event.keyCode)) return false
-        return (applicationContext as? LauncherApp)?.brightnessMute?.onMuteKeyEvent(event) == true
+        return (applicationContext as? LauncherApp)?.brightnessMute?.onKeyEvent(event) == true
     }
 
     override fun onUnbind(intent: Intent?): Boolean {

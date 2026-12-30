@@ -8,10 +8,21 @@ internal const val BRIGHTNESS_MIN_PERCENT = 15
 internal const val BRIGHTNESS_MAX_PERCENT = 100
 internal const val BRIGHTNESS_MAX_HOLD_MS = 12_000L
 internal const val BRIGHTNESS_INDICATOR_HIDE_MS = 1_500L
+internal const val BRIGHTNESS_KEY_DEBOUNCE_MS = 40L
+internal const val BRIGHTNESS_CAPTURE_TIMEOUT_MS = 3_000L
+
 internal const val BRIGHTNESS_MUTE_KEYCODE = 164
+internal const val BRIGHTNESS_VOLUME_UP_KEYCODE = 24
+internal const val BRIGHTNESS_VOLUME_DOWN_KEYCODE = 25
+private const val NO_KEY_TIME_MS = -1_000_000_000_000L
 
 internal fun isBrightnessGestureKeyCode(keyCode: Int): Boolean =
-    keyCode == BRIGHTNESS_MUTE_KEYCODE
+    keyCode == BRIGHTNESS_MUTE_KEYCODE ||
+        keyCode == BRIGHTNESS_VOLUME_UP_KEYCODE ||
+        keyCode == BRIGHTNESS_VOLUME_DOWN_KEYCODE
+
+internal fun isBrightnessRockerKeyCode(keyCode: Int): Boolean =
+    keyCode == BRIGHTNESS_VOLUME_UP_KEYCODE || keyCode == BRIGHTNESS_VOLUME_DOWN_KEYCODE
 
 /** Black overlay opacity for a brightness percentage: 100% -> 0, 15% -> 0.85. */
 internal fun brightnessOverlayAlpha(percent: Int): Float =
@@ -32,9 +43,14 @@ data class BrightnessGestureUiState(
 )
 
 /**
- * Pure MUTE-hold state machine. Short press reports SHORT_MUTE exactly once; holding past
- * the threshold dims 1 percentage point per step (50 ms) down to a safe lower bound. All
- * timing and audio/overlay side effects are owned by the controller/service.
+ * Pure MUTE-modifier state machine.
+ *
+ * - VOLUME_MUTE alone: short (< 550 ms) on release -> SHORT_MUTE once; long -> nothing.
+ * - VOLUME_MUTE held as modifier: VOLUME_UP/DOWN change brightness by +/-1 pp per press and
+ *   auto-repeat smoothly via [onRepeatTick]; any such combination cancels the pending mute,
+ *   never touches volume/mute and consumes rocker events/repeats/UP tails.
+ * - Standalone VOLUME_UP/DOWN (modifier not held, key not captured) is IGNORED so it passes
+ *   through untouched. Only all other keycodes never reach this engine.
  */
 internal class BrightnessGestureEngine(
     initialEnabled: Boolean = true,
@@ -47,132 +63,216 @@ internal class BrightnessGestureEngine(
         BRIGHTNESS_MAX_PERCENT,
     )
         private set
-    var pendingShortPress: Boolean = false
+    var muteHeld: Boolean = false
         private set
-    var dimming: Boolean = false
+    var combinationUsed: Boolean = false
         private set
-    var awaitingLostKeyUp: Boolean = false
+    var muteAwaitingLostUp: Boolean = false
         private set
     var indicatorVisible: Boolean = false
         private set
-    var downTime: Long = 0L
+    var indicatorHideAtMs: Long = 0L
         private set
-    var downAtMs: Long = 0L
-        private set
-    var nextStepAtMs: Long = 0L
+    var muteDownAtMs: Long = 0L
         private set
     var maxHoldAtMs: Long = 0L
         private set
-    var indicatorHideAtMs: Long = 0L
+    var activeVolumeKey: Int? = null
         private set
 
-    private fun clearTracking() {
-        pendingShortPress = false
-        dimming = false
-        awaitingLostKeyUp = false
-        nextStepAtMs = 0L
-        maxHoldAtMs = 0L
+    private var muteBounceIgnored = false
+    private var lastMuteUpAtMs = NO_KEY_TIME_MS
+    private val capturedVolumes = HashMap<Int, Long>(2)
+    private val lastVolumeUpAtMs = HashMap<Int, Long>(2)
+
+    val isRepeating: Boolean
+        get() = muteHeld && activeVolumeKey != null
+
+    fun canStepNext(): Boolean {
+        val key = activeVolumeKey ?: return false
+        if (!muteHeld) return false
+        return if (key == BRIGHTNESS_VOLUME_UP_KEYCODE) {
+            brightnessPercent < BRIGHTNESS_MAX_PERCENT
+        } else {
+            brightnessPercent > BRIGHTNESS_MIN_PERCENT
+        }
     }
 
-    fun onKeyDown(nowMs: Long, eventDownTime: Long, repeatCount: Int): MuteKeyDecision {
-        if (!enabled) return MuteKeyDecision.IGNORE
-        if (repeatCount > 0) {
-            return if (pendingShortPress || dimming || awaitingLostKeyUp) {
-                MuteKeyDecision.CONSUME
-            } else {
-                MuteKeyDecision.IGNORE
+    private fun pruneCaptured(nowMs: Long) {
+        if (capturedVolumes.isEmpty()) return
+        val iterator = capturedVolumes.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (nowMs - entry.value > BRIGHTNESS_CAPTURE_TIMEOUT_MS) {
+                if (activeVolumeKey == entry.key) activeVolumeKey = null
+                iterator.remove()
             }
         }
-        if (pendingShortPress || dimming) return MuteKeyDecision.CONSUME
-        awaitingLostKeyUp = false
-        pendingShortPress = true
-        dimming = false
-        downTime = eventDownTime
-        downAtMs = nowMs
-        nextStepAtMs = 0L
+    }
+
+    private fun showIndicator(nowMs: Long) {
+        indicatorVisible = true
+        indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+    }
+
+    private fun applyStep(keyCode: Int, nowMs: Long) {
+        val direction = if (keyCode == BRIGHTNESS_VOLUME_UP_KEYCODE) 1 else -1
+        brightnessPercent = (brightnessPercent + direction).coerceIn(
+            BRIGHTNESS_MIN_PERCENT,
+            BRIGHTNESS_MAX_PERCENT,
+        )
+        showIndicator(nowMs)
+    }
+
+    fun onMuteDown(nowMs: Long, repeatCount: Int): MuteKeyDecision {
+        if (!enabled) return MuteKeyDecision.IGNORE
+        pruneCaptured(nowMs)
+        if (muteAwaitingLostUp) {
+            // Swallow the stale press/retries until its UP arrives.
+            return MuteKeyDecision.CONSUME
+        }
+        if (muteBounceIgnored) return MuteKeyDecision.CONSUME
+        if (muteHeld) return MuteKeyDecision.CONSUME
+        if (repeatCount > 0) return MuteKeyDecision.IGNORE
+        if (nowMs - lastMuteUpAtMs < BRIGHTNESS_KEY_DEBOUNCE_MS) {
+            muteBounceIgnored = true
+            return MuteKeyDecision.CONSUME
+        }
+        muteHeld = true
+        combinationUsed = false
+        muteDownAtMs = nowMs
         maxHoldAtMs = nowMs + BRIGHTNESS_MAX_HOLD_MS
+        activeVolumeKey = null
         return MuteKeyDecision.CONSUME
     }
 
-    fun onHoldThreshold(nowMs: Long): Boolean {
-        if (!enabled || !pendingShortPress || dimming) return false
-        if (nowMs - downAtMs < BRIGHTNESS_HOLD_THRESHOLD_MS) return false
-        beginLongPress(nowMs)
-        return true
-    }
-
-    private fun beginLongPress(nowMs: Long) {
-        pendingShortPress = false
-        dimming = true
-        awaitingLostKeyUp = false
-        indicatorVisible = true
-        indicatorHideAtMs = 0L
-        stepOnce(nowMs)
-        nextStepAtMs = nowMs + BRIGHTNESS_STEP_INTERVAL_MS
-    }
-
-    private fun stepOnce(nowMs: Long) {
-        if (brightnessPercent > BRIGHTNESS_MIN_PERCENT) brightnessPercent -= 1
-        indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-    }
-
-    fun onStepTick(nowMs: Long): Boolean {
-        if (!enabled || !dimming) return false
-        if (nowMs < nextStepAtMs) return false
-        if (brightnessPercent <= BRIGHTNESS_MIN_PERCENT) return false
-        val elapsed = nowMs - nextStepAtMs
-        val steps = (elapsed / BRIGHTNESS_STEP_INTERVAL_MS + 1).toInt().coerceAtLeast(1)
-        brightnessPercent = (brightnessPercent - steps).coerceAtLeast(BRIGHTNESS_MIN_PERCENT)
-        nextStepAtMs += steps * BRIGHTNESS_STEP_INTERVAL_MS
-        indicatorVisible = true
-        indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-        return true
-    }
-
-    fun onKeyUp(nowMs: Long): MuteKeyDecision {
+    fun onMuteUp(nowMs: Long): MuteKeyDecision {
         if (!enabled) return MuteKeyDecision.IGNORE
-        if (awaitingLostKeyUp) {
-            awaitingLostKeyUp = false
-            indicatorVisible = true
-            indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+        pruneCaptured(nowMs)
+        if (muteAwaitingLostUp) {
+            muteAwaitingLostUp = false
+            lastMuteUpAtMs = nowMs
+            if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
             return MuteKeyDecision.CONSUME
         }
-        if (dimming) {
-            dimming = false
-            indicatorVisible = true
-            indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+        if (muteBounceIgnored) {
+            muteBounceIgnored = false
+            lastMuteUpAtMs = nowMs
             return MuteKeyDecision.CONSUME
         }
-        if (pendingShortPress) {
-            pendingShortPress = false
-            if (nowMs - downAtMs >= BRIGHTNESS_HOLD_THRESHOLD_MS) {
-                // Released at/after the threshold before the delayed callback ran.
-                beginLongPress(nowMs)
-                dimming = false
-                indicatorVisible = true
-                indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-                return MuteKeyDecision.CONSUME
+        if (muteHeld) {
+            val heldMs = nowMs - muteDownAtMs
+            val cancelled = combinationUsed
+            muteHeld = false
+            combinationUsed = false
+            activeVolumeKey = null
+            maxHoldAtMs = 0L
+            lastMuteUpAtMs = nowMs
+            if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+            return if (!cancelled && heldMs < BRIGHTNESS_HOLD_THRESHOLD_MS) {
+                MuteKeyDecision.SHORT_MUTE
+            } else {
+                MuteKeyDecision.CONSUME
             }
-            return MuteKeyDecision.SHORT_MUTE
+        }
+        if (nowMs - lastMuteUpAtMs < BRIGHTNESS_KEY_DEBOUNCE_MS) {
+            return MuteKeyDecision.CONSUME
         }
         return MuteKeyDecision.IGNORE
     }
 
-    /** Lost-keyup protection: stop dimming after a bounded hold and consume until real UP. */
+    fun onVolumeDown(keyCode: Int, nowMs: Long, repeatCount: Int): MuteKeyDecision {
+        if (!enabled || !isBrightnessRockerKeyCode(keyCode)) return MuteKeyDecision.IGNORE
+        pruneCaptured(nowMs)
+        val captured = capturedVolumes.containsKey(keyCode)
+        if (muteHeld) {
+            combinationUsed = true
+            if (repeatCount > 0) {
+                if (!captured) {
+                    // Rocker was already held before MUTE arrived: capture it and start from here.
+                    capturedVolumes[keyCode] = nowMs
+                    activeVolumeKey = keyCode
+                    applyStep(keyCode, nowMs)
+                }
+                return MuteKeyDecision.CONSUME
+            }
+            if (captured) return MuteKeyDecision.CONSUME
+            val lastUp = lastVolumeUpAtMs[keyCode] ?: NO_KEY_TIME_MS
+            capturedVolumes[keyCode] = nowMs
+            if (nowMs - lastUp < BRIGHTNESS_KEY_DEBOUNCE_MS) {
+                // Contact bounce right after UP: consume the edge but do not step or repeat.
+                return MuteKeyDecision.CONSUME
+            }
+            activeVolumeKey = keyCode
+            applyStep(keyCode, nowMs)
+            return MuteKeyDecision.CONSUME
+        }
+        if (captured) {
+            if (repeatCount > 0) return MuteKeyDecision.CONSUME
+            // Stale capture after a lost UP: treat this fresh DOWN as a standalone press.
+            capturedVolumes.remove(keyCode)
+            if (activeVolumeKey == keyCode) activeVolumeKey = null
+            return MuteKeyDecision.IGNORE
+        }
+        return MuteKeyDecision.IGNORE
+    }
+
+    fun onVolumeUp(keyCode: Int, nowMs: Long): MuteKeyDecision {
+        if (!enabled || !isBrightnessRockerKeyCode(keyCode)) return MuteKeyDecision.IGNORE
+        pruneCaptured(nowMs)
+        val captured = capturedVolumes.containsKey(keyCode)
+        if (muteHeld) {
+            combinationUsed = true
+            capturedVolumes.remove(keyCode)
+            activeVolumeKey = null
+            lastVolumeUpAtMs[keyCode] = nowMs
+            if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+            return MuteKeyDecision.CONSUME
+        }
+        if (captured) {
+            capturedVolumes.remove(keyCode)
+            if (activeVolumeKey == keyCode) activeVolumeKey = null
+            activeVolumeKey = null
+            lastVolumeUpAtMs[keyCode] = nowMs
+            if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
+            return MuteKeyDecision.CONSUME
+        }
+        val lastUp = lastVolumeUpAtMs[keyCode] ?: NO_KEY_TIME_MS
+        if (nowMs - lastUp < BRIGHTNESS_KEY_DEBOUNCE_MS) {
+            return MuteKeyDecision.CONSUME
+        }
+        return MuteKeyDecision.IGNORE
+    }
+
+    /** One smooth auto-repeat step for the active captured rocker direction. */
+    fun onRepeatTick(nowMs: Long): Boolean {
+        if (!enabled || !muteHeld) return false
+        val key = activeVolumeKey ?: return false
+        val direction = if (key == BRIGHTNESS_VOLUME_UP_KEYCODE) 1 else -1
+        val next = (brightnessPercent + direction).coerceIn(
+            BRIGHTNESS_MIN_PERCENT,
+            BRIGHTNESS_MAX_PERCENT,
+        )
+        showIndicator(nowMs)
+        if (next == brightnessPercent) return false
+        brightnessPercent = next
+        return true
+    }
+
+    /** Lost-keyup protection: stop the modifier after a bounded hold and swallow until UP. */
     fun onMaxHold(nowMs: Long): Boolean {
-        if (!enabled) return false
-        if (!dimming && !pendingShortPress) return false
-        pendingShortPress = false
-        dimming = false
-        awaitingLostKeyUp = true
-        indicatorVisible = true
-        indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
-        nextStepAtMs = 0L
+        if (!enabled || !muteHeld) return false
+        muteHeld = false
+        combinationUsed = false
+        activeVolumeKey = null
+        maxHoldAtMs = 0L
+        muteAwaitingLostUp = true
+        if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
         return true
     }
 
     fun onIndicatorTimeout(nowMs: Long): Boolean {
-        if (!indicatorVisible || dimming) return false
+        if (!indicatorVisible || isRepeating) return false
         if (nowMs < indicatorHideAtMs) return false
         indicatorVisible = false
         return true
@@ -185,10 +285,7 @@ internal class BrightnessGestureEngine(
     }
 
     fun resetToFull(nowMs: Long, showIndicator: Boolean = true) {
-        clearTracking()
-        brightnessPercent = BRIGHTNESS_MAX_PERCENT
-        indicatorVisible = showIndicator
-        indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
+        resetState(nowMs, showIndicator)
     }
 
     fun onServiceDisconnected(nowMs: Long) {
@@ -196,10 +293,14 @@ internal class BrightnessGestureEngine(
     }
 
     private fun resetState(nowMs: Long, showIndicator: Boolean) {
-        clearTracking()
+        muteHeld = false
+        combinationUsed = false
+        muteAwaitingLostUp = false
+        muteBounceIgnored = false
+        activeVolumeKey = null
+        maxHoldAtMs = 0L
+        capturedVolumes.clear()
         brightnessPercent = BRIGHTNESS_MAX_PERCENT
-        downTime = 0L
-        downAtMs = nowMs
         indicatorVisible = showIndicator
         indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
     }
@@ -207,7 +308,7 @@ internal class BrightnessGestureEngine(
     fun toUi(): BrightnessGestureUiState = BrightnessGestureUiState(
         enabled = enabled,
         brightnessPercent = brightnessPercent,
-        holding = pendingShortPress || dimming,
+        holding = muteHeld || capturedVolumes.isNotEmpty(),
         indicatorVisible = indicatorVisible,
     )
 }
