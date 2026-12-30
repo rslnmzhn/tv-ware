@@ -138,6 +138,25 @@ class DreamSpectrumTest {
     }
 
     @Test
+    fun staticSilenceSkipsRedrawAndSignalResumesIt() {
+        val bars = FloatArray(4)
+        val shown = FloatArray(4) { -1f }
+        assertTrue(hasSpectrumVisualChanged(bars, shown)) // first frame draws once
+        repeat(60) { assertTrue(!hasSpectrumVisualChanged(bars, shown)) }
+        bars[2] = 0.5f
+        assertTrue(hasSpectrumVisualChanged(bars, shown))
+        assertTrue(!hasSpectrumVisualChanged(bars, shown))
+        bars[2] = 0f
+        assertTrue(hasSpectrumVisualChanged(bars, shown))
+        repeat(60) { assertTrue(!hasSpectrumVisualChanged(bars, shown)) }
+        bars[1] = 0.06f
+        assertTrue(hasSpectrumVisualChanged(bars, shown))
+        // The midpoint crosses the first segment threshold (0.03 -> 0.035).
+        bars[0] = 0.01f
+        assertTrue(hasSpectrumVisualChanged(bars, shown))
+    }
+
+    @Test
     fun fillSpectrumBarsReusesOutputBuffer() {
         val out = floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f)
         fillSpectrumBars(ByteArray(0), out)

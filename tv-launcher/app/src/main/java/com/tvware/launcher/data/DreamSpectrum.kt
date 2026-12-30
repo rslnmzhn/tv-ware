@@ -101,3 +101,22 @@ internal fun spectrumLitSegments(level: Float, levels: Int = SPECTRUM_SEGMENT_LE
     if (levels <= 0 || level <= 0f) return 0
     return (level.coerceIn(0f, 1f) * levels).roundToInt().coerceIn(0, levels)
 }
+
+/**
+ * Compare unrounded levels: interpolation can light an intermediate column even when
+ * both endpoint bars still round to their previous segment counts.
+ */
+internal fun hasSpectrumVisualChanged(
+    bars: FloatArray,
+    shownLit: FloatArray,
+): Boolean {
+    var changed = false
+    for (index in bars.indices) {
+        val lit = bars[index]
+        if (shownLit[index] != lit) {
+            shownLit[index] = lit
+            changed = true
+        }
+    }
+    return changed
+}

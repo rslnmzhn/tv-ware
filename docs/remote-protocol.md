@@ -282,9 +282,7 @@
 
 - `stream` — доступен ли захват экрана (`MediaProjection`).
 - `touch` — включено ли на ТВ явное разрешение «Касания и ввод с пульта» **и** служба
-  специальных возможностей подключена. На устройствах с `FEATURE_FAKETOUCH` нужен
-  `canPerformGestures` (реальный `dispatchGesture`); на ТВ без `android.hardware.faketouch`
-  (например Candy TV) используется работающий D-pad fallback (см. ниже).
+  специальных возможностей подключена с правом `canPerformGestures`.
 - `text` — включено то же разрешение **и** удалённый IME (`TV Launcher Remote Input`)
   выбран/активен. Пока пользователь сам не выберет этот IME в системных настройках ТВ,
   `text:false` и op `text` вернёт `unsupported`.
@@ -382,31 +380,13 @@ cap профиля)` в пределах 1..15 Мбит/с. Фактически
   активного потока этого соединения/он ещё `pending`), `forbidden` (поток принадлежит
   другому соединению), `touch_disabled` (разрешение ТВ выключено),
   `accessibility_unavailable` / `unsupported` (служба/жесты недоступны).
-- На устройствах с `FEATURE_FAKETOUCH` — реализация через
-  `AccessibilityService.dispatchGesture` (без чтения окон и без `canRetrieveWindowContent`):
-  `down`/`move` накапливают точки, `up` отправляет один атомарный жест — короткое нажатие =
-  tap, неподвижное удержание ≥500 мс = long press, движение = swipe/drag. `cancel` и
-  обрыв/остановка потока очищают буфер без отправки жеста; уже отправленный системный жест
-  завершается штатно (зависшего указателя нет). Это не потоковый live-touch: визуальный
-  отклик начинается после `up`/жеста.
-- **TV без touch/faketouch (Candy TV)**: Android 14 `AccessibilityServiceConnection.
-  dispatchGesture()` проверяет `WindowManagerService.isTouchOrFaketouchDevice()`, который
-  возвращает только `PackageManager.FEATURE_FAKETOUCH`; на ТВ с одними `leanback/gamepad`
-  каждый `dispatchGesture` сразу завершается `onCancelled` без инъекции. Сервер определяет
-  это по `FEATURE_FAKETOUCH` и использует D-pad fallback через
-  `performGlobalAction(GLOBAL_ACTION_DPAD_*)`, без новых разрешений и без чтения окон:
-  - tap / hold → `GLOBAL_ACTION_DPAD_CENTER` (OK по текущему фокусу; долгое удержание
-    деградирует до нажатия);
-  - свайп вверх → 1..5 × `DPAD_DOWN` (фокус/список вниз), вниз → `DPAD_UP`,
-    влево → `DPAD_RIGHT`, вправо → `DPAD_LEFT`; координаты задают только направление и
-    амплитуду, не абсолютную точку;
-  - `scroll`: положительная delta → `ceil(delta)` × `DPAD_DOWN` (до 8 шагов), отрицательная
-    → `DPAD_UP`; шаги идут с интервалом 70 мс и отменяются при `cancel`/обрыве/остановке.
-  Это осознанная деградация навигации по фокусу, а не координатно-точный тач: на такой
-  прошивке публичный `dispatchGesture` не работает. Режим виден в `dumpsys` сервиса
-  (`touch_mode=dpad|gesture`, `dpad_actions`, `gesture_failures`).
-- Для Android-клиента это те же нормализованные `down/move/up/cancel`/`scroll`, что и для
-  Windows; клиентский код менять не требуется.
+- Реализация через `AccessibilityService.dispatchGesture` (без чтения окон и без
+  `canRetrieveWindowContent`): `down`/`move` накапливают точки, `up` отправляет один
+  атомарный жест — короткое нажатие = tap, неподвижное удержание ≥500 мс = long press,
+  движение = swipe/drag. `cancel` и обрыв/остановка потока очищают буфер без отправки
+  жеста; уже отправленный системный жест завершается штатно (зависшего указателя нет).
+  Это не потоковый live-touch: визуальный отклик начинается после `up`/жеста. Для
+  Android-клиента это те же нормализованные `down/move/up/cancel`, что и для Windows.
 
 ### `scroll`
 
@@ -470,12 +450,11 @@ cap профиля)` в пределах 1..15 Мбит/с. Фактически
 - Трансляция — только видео H.264 Annex B без звука. Системное согласие `MediaProjection`
   запрашивается каждый сеанс; если ТВ-приложение в фоне и система запрещает запуск
   Activity из фона, придёт `error` с `reason:"consent_unavailable"`/`consent_timeout`.
-- `touch`/`scroll`: на ТВ без `android.hardware.faketouch` (Candy) используется только
-  D-pad fallback (фокусная навигация, не абсолютные координаты); `dispatchGesture` на такой
-  прошивке системно невозможен. На устройствах с `FEATURE_FAKETOUCH` нужны включённый
-  `SleepTimerAccessibilityService` и `canPerformGestures`; мы не меняем настройки
-  специальных возможностей сами. Жесты атомарны на `up`/`scroll`, без live-перетаскивания;
-  удержание ограничено 10 с.
+- `touch`/`scroll` используют `dispatchGesture` (нужен включённый
+  `SleepTimerAccessibilityService` с `canPerformGestures`; после обновления APK служба
+  может перечитать конфигурацию только после повторного включения пользователем — мы не
+  меняем настройки специальных возможностей сами). Жесты атомарны на `up`/`scroll`, без
+  live-перетаскивания; удержание ограничено 10 с.
 - `text` доступен только после явного выбора IME `TV Launcher Remote Input` пользователем;
   по умолчанию на ТВ остаётся штатная клавиатура и `capabilities.text=false`.
 - Разрешение «Касания и ввод с пульта» по умолчанию выключено и хранится в

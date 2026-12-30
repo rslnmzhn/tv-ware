@@ -102,7 +102,7 @@ internal fun FluidBackground(
         }
     }
 
-    val active = animate && !reducedMotion
+    val active = animate && !reducedMotion && artwork != null && current != null
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
         var lastFrameNanos = 0L

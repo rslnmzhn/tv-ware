@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -121,6 +122,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.tvware.launcher.data.BackgroundMode
+import com.tvware.launcher.data.LyricLine
 import com.tvware.launcher.data.LyricsAnimation
 import com.tvware.launcher.data.LyricsData
 import com.tvware.launcher.data.LyricsState
@@ -198,6 +200,7 @@ fun MediaScreen(
     onToggleLyrics: () -> Unit = {},
     onOpenApp: () -> Unit,
     onScrollToApps: () -> Unit,
+    drawLauncherBackground: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val playPauseFocus = remember { FocusRequester() }
@@ -318,11 +321,12 @@ fun MediaScreen(
 
         MediaBackdrop(
             artwork = nextArtwork ?: media.artwork,
-            animate = isVisible,
+            animate = isVisible && media.isPlaying,
             backgroundMode = backgroundMode,
             customBackgroundBitmap = customBackgroundBitmap,
             backgroundBlurPercent = backgroundBlurPercent,
             mediaScreenBackground = mediaScreenBackground,
+            drawLauncherBackground = drawLauncherBackground,
         )
 
         Column(
@@ -622,14 +626,17 @@ internal fun MediaBackdrop(
     customBackgroundBitmap: ImageBitmap?,
     backgroundBlurPercent: Int = 0,
     mediaScreenBackground: MediaScreenBackground = MediaScreenBackground.ARTWORK,
+    drawLauncherBackground: Boolean = true,
 ) {
     val showLauncherWallpaper = mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER
-    LauncherBackground(
-        mode = backgroundMode,
-        customBitmap = customBackgroundBitmap,
-        scrimAlpha = if (showLauncherWallpaper) 0f else 0.72f,
-        blurPercent = backgroundBlurPercent,
-    )
+    if (drawLauncherBackground) {
+        LauncherBackground(
+            mode = backgroundMode,
+            customBitmap = customBackgroundBitmap,
+            scrimAlpha = if (showLauncherWallpaper) 0f else 0.72f,
+            blurPercent = backgroundBlurPercent,
+        )
+    }
 
     if (showLauncherWallpaper) {
         // Light dim over the shared wallpaper for lyric readability; video stays on the root host
@@ -834,8 +841,6 @@ private fun MediaLyricsPanel(
     isVisible: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val currentPosMs = clock.positionMs.longValue
-
     val parallelActiveIndex = clock.parallelLineIndex.intValue
     val backgroundActiveIndices = clock.backgroundLines.value
     val isSynced = lyrics.syncType != LyricsSyncType.STATIC
@@ -953,12 +958,6 @@ private fun MediaLyricsPanel(
                     enter = fadeIn(tween(300)) + expandVertically(tween(300)),
                     exit = fadeOut(tween(250)) + shrinkVertically(tween(250)),
                 ) {
-                    val gapProgress = if (gap != null && gap.nextIndex == index) {
-                        ((currentPosMs - gap.startMs).toFloat() /
-                            (gap.endMs - gap.startMs).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        1f
-                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -972,13 +971,21 @@ private fun MediaLyricsPanel(
                     ) {
                         for (dotIndex in 0 until 3) {
                             val dotStart = dotIndex / 3f
-                            val dotProgress = ((gapProgress - dotStart) * 3f).coerceIn(0f, 1f)
-                            val dotScale = 0.85f + 0.25f * dotProgress
                             Box(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .graphicsLayer {
+                                        val gapProgress = if (gap != null && gap.nextIndex == index) {
+                                            ((clock.positionMs.longValue - gap.startMs).toFloat() /
+                                                (gap.endMs - gap.startMs)
+                                                    .coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            1f
+                                        }
+                                        val dotProgress = ((gapProgress - dotStart) * 3f)
+                                            .coerceIn(0f, 1f)
                                         alpha = 0.22f + 0.78f * dotProgress
+                                        val dotScale = 0.85f + 0.25f * dotProgress
                                         scaleX = dotScale
                                         scaleY = dotScale
                                     }
@@ -990,181 +997,13 @@ private fun MediaLyricsPanel(
                 }
 
                 if (isActive && lyrics.syncType == LyricsSyncType.SYLLABLE && line.syllables.isNotEmpty()) {
-                    var textLayout by remember(lyrics.trackId, index) {
-                        mutableStateOf<TextLayoutResult?>(null)
-                    }
-                    val sungColor = LauncherColors.TextPrimary
-                    val unsungColor = LauncherColors.TextPrimary.copy(alpha = 0.35f)
-                    val wavingChars = mutableListOf<Pair<Int, Float>>()
-                    val annotated = buildAnnotatedString {
-                        line.syllables.forEachIndexed { sylIdx, syl ->
-                            val startChar = length
-                            val rawProgress = if (syl.endMs > syl.startMs) {
-                                ((currentPosMs - syl.startMs).toFloat() / (syl.endMs - syl.startMs).toFloat())
-                                    .coerceIn(0f, 1f)
-                            } else {
-                                if (currentPosMs >= syl.startMs) 1f else 0f
-                            }
-                            val progress = rawProgress * rawProgress * (3f - 2f * rawProgress)
-                            val endChar = startChar + syl.text.length
-                            val layout = textLayout
-                            val wipeBrush = if (
-                                rawProgress > 0f &&
-                                rawProgress < 1f &&
-                                layout != null &&
-                                endChar <= layout.layoutInput.text.length
-                            ) {
-                                val startX = layout.getHorizontalPosition(startChar, usePrimaryDirection = true)
-                                val endX = layout.getHorizontalPosition(endChar, usePrimaryDirection = true)
-                                if (endX > startX + 1f) {
-                                    val wipeX = startX + (endX - startX) * progress
-                                    val feather = ((endX - startX) * 0.18f).coerceAtLeast(6f)
-                                    Brush.horizontalGradient(
-                                        colors = listOf(sungColor, unsungColor),
-                                        startX = wipeX - feather,
-                                        endX = wipeX + feather,
-                                    )
-                                } else {
-                                    null
-                                }
-                            } else {
-                                null
-                            }
-
-                            val fallMs = 750f
-                            val hasWaveTail = rawProgress > 0f &&
-                                (rawProgress < 1f || (syl.endMs > 0L && currentPosMs < syl.endMs + fallMs.toLong()))
-
-                            if (hasWaveTail && layout != null && endChar <= layout.layoutInput.text.length) {
-                                val effectiveProgress = if (rawProgress < 1f) {
-                                    progress
-                                } else {
-                                    1f + ((currentPosMs - syl.endMs).toFloat() / fallMs).coerceAtLeast(0f)
-                                }
-                                val sylDurationMs = (syl.endMs - syl.startMs).coerceAtLeast(0L)
-                                val sustainBoost = 1f + ((sylDurationMs - 450L).coerceAtLeast(0L).toFloat() / 950f)
-                                    .coerceIn(0f, 1f) * 0.85f
-                                val riseSpan = 0.45f
-                                val fallSpan = 1.10f
-                                val sylStartX = layout.getHorizontalPosition(startChar, usePrimaryDirection = true)
-                                val sylEndX = layout.getHorizontalPosition(endChar, usePrimaryDirection = true)
-                                val sylSpanX = (sylEndX - sylStartX).coerceAtLeast(1f)
-                                syl.text.forEachIndexed { charIdx, _ ->
-                                    val absIdx = startChar + charIdx
-                                    val box = layout.getBoundingBox(absIdx)
-                                    val charCenterX = (box.left + box.right) * 0.5f
-                                    val charNormX = ((charCenterX - sylStartX) / sylSpanX).coerceIn(0f, 1f)
-                                    val delta = effectiveProgress - charNormX + 0.25f
-                                    val wave = when {
-                                        delta <= 0f -> 0f
-                                        delta < riseSpan -> {
-                                            val t = (delta / riseSpan).coerceIn(0f, 1f)
-                                            t * t * (3f - 2f * t)
-                                        }
-                                        delta < riseSpan + fallSpan -> {
-                                            val t = (1f - (delta - riseSpan) / fallSpan).coerceIn(0f, 1f)
-                                            t * t * (3f - 2f * t)
-                                        }
-                                        else -> 0f
-                                    }
-                                    if (wave > 0.01f) {
-                                        wavingChars.add(absIdx to wave * sustainBoost)
-                                    }
-                                }
-                            }
-
-                            if (wipeBrush != null) {
-                                withStyle(SpanStyle(brush = wipeBrush)) {
-                                    append(syl.text)
-                                }
-                            } else {
-                                val color = if (rawProgress >= 1f) sungColor else unsungColor
-                                withStyle(SpanStyle(color = color)) {
-                                    append(syl.text)
-                                }
-                            }
-                            if (!syl.isPartOfWord && sylIdx < line.syllables.lastIndex) {
-                                append(' ')
-                            }
-                        }
-                    }
-                    Text(
-                        text = annotated,
-                        textAlign = align,
-                        onTextLayout = { textLayout = it },
-                        style = TextStyle(
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 38.sp,
-                        ),
-                        modifier = lineModifier.drawWithContent {
-                            val layout = textLayout
-                            if (layout == null || wavingChars.isEmpty()) {
-                                drawContent()
-                                return@drawWithContent
-                            }
-                            wavingChars.forEach { (charIdx, wave) ->
-                                if (charIdx < layout.layoutInput.text.length) {
-                                    val lineIdx = layout.getLineForOffset(charIdx)
-                                    val box = layout.getBoundingBox(charIdx)
-                                    val lineTop = layout.getLineTop(lineIdx)
-                                    val lineBottom = layout.getLineBottom(lineIdx)
-                                    val center = Offset(
-                                        (box.left + box.right) * 0.5f,
-                                        (lineTop + lineBottom) * 0.5f,
-                                    )
-                                    val radius = (lineBottom - lineTop) * 0.65f
-                                    val glowAlpha = 0.09f * wave
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            0f to Color.White.copy(alpha = glowAlpha),
-                                            0.45f to Color.White.copy(alpha = glowAlpha * 0.4f),
-                                            1f to Color.Transparent,
-                                            center = center,
-                                            radius = radius,
-                                        ),
-                                        radius = radius,
-                                        center = center,
-                                    )
-                                }
-                            }
-                            drawContext.canvas.save()
-                            wavingChars.forEach { (charIdx, _) ->
-                                if (charIdx < layout.layoutInput.text.length) {
-                                    val lineIdx = layout.getLineForOffset(charIdx)
-                                    val box = layout.getBoundingBox(charIdx)
-                                    drawContext.canvas.clipRect(
-                                        box.left,
-                                        layout.getLineTop(lineIdx),
-                                        box.right,
-                                        layout.getLineBottom(lineIdx),
-                                        ClipOp.Difference,
-                                    )
-                                }
-                            }
-                            drawContent()
-                            drawContext.canvas.restore()
-
-                            wavingChars.forEach { (charIdx, wave) ->
-                                if (charIdx < layout.layoutInput.text.length) {
-                                    val lineIdx = layout.getLineForOffset(charIdx)
-                                    val box = layout.getBoundingBox(charIdx)
-                                    val top = layout.getLineTop(lineIdx)
-                                    val bottom = layout.getLineBottom(lineIdx)
-                                    val baselineY = layout.getLineBaseline(lineIdx)
-                                    val pivotX = (box.left + box.right) * 0.5f
-                                    scale(
-                                        scaleX = 1f,
-                                        scaleY = 1f + 0.13f * wave,
-                                        pivot = Offset(pivotX, baselineY),
-                                    ) {
-                                        clipRect(box.left, top, box.right, bottom) {
-                                            this@drawWithContent.drawContent()
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                    MediaKaraokeLine(
+                        line = line,
+                        positionMs = clock.positionMs,
+                        keyIndex = index,
+                        trackId = lyrics.trackId,
+                        align = align,
+                        modifier = lineModifier,
                     )
                 } else {
                     Text(
@@ -1207,6 +1046,194 @@ private fun MediaLyricsPanel(
             )
         }
     }
+}
+
+@Composable
+private fun MediaKaraokeLine(
+    line: LyricLine,
+    positionMs: LongState,
+    keyIndex: Int,
+    trackId: String,
+    align: TextAlign,
+    modifier: Modifier,
+) {
+    val currentPosMs = positionMs.longValue
+    var textLayout by remember(trackId, keyIndex) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+    val sungColor = LauncherColors.TextPrimary
+    val unsungColor = LauncherColors.TextPrimary.copy(alpha = 0.35f)
+    val wavingChars = mutableListOf<Pair<Int, Float>>()
+    val annotated = buildAnnotatedString {
+        line.syllables.forEachIndexed { sylIdx, syl ->
+            val startChar = length
+            val rawProgress = if (syl.endMs > syl.startMs) {
+                ((currentPosMs - syl.startMs).toFloat() / (syl.endMs - syl.startMs).toFloat())
+                    .coerceIn(0f, 1f)
+            } else {
+                if (currentPosMs >= syl.startMs) 1f else 0f
+            }
+            val progress = rawProgress * rawProgress * (3f - 2f * rawProgress)
+            val endChar = startChar + syl.text.length
+            val layout = textLayout
+            val wipeBrush = if (
+                rawProgress > 0f &&
+                rawProgress < 1f &&
+                layout != null &&
+                endChar <= layout.layoutInput.text.length
+            ) {
+                val startX = layout.getHorizontalPosition(startChar, usePrimaryDirection = true)
+                val endX = layout.getHorizontalPosition(endChar, usePrimaryDirection = true)
+                if (endX > startX + 1f) {
+                    val wipeX = startX + (endX - startX) * progress
+                    val feather = ((endX - startX) * 0.18f).coerceAtLeast(6f)
+                    Brush.horizontalGradient(
+                        colors = listOf(sungColor, unsungColor),
+                        startX = wipeX - feather,
+                        endX = wipeX + feather,
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+
+            val fallMs = 750f
+            val hasWaveTail = rawProgress > 0f &&
+                (rawProgress < 1f || (syl.endMs > 0L && currentPosMs < syl.endMs + fallMs.toLong()))
+
+            if (hasWaveTail && layout != null && endChar <= layout.layoutInput.text.length) {
+                val effectiveProgress = if (rawProgress < 1f) {
+                    progress
+                } else {
+                    1f + ((currentPosMs - syl.endMs).toFloat() / fallMs).coerceAtLeast(0f)
+                }
+                val sylDurationMs = (syl.endMs - syl.startMs).coerceAtLeast(0L)
+                val sustainBoost = 1f + ((sylDurationMs - 450L).coerceAtLeast(0L).toFloat() / 950f)
+                    .coerceIn(0f, 1f) * 0.85f
+                val riseSpan = 0.45f
+                val fallSpan = 1.10f
+                val sylStartX = layout.getHorizontalPosition(startChar, usePrimaryDirection = true)
+                val sylEndX = layout.getHorizontalPosition(endChar, usePrimaryDirection = true)
+                val sylSpanX = (sylEndX - sylStartX).coerceAtLeast(1f)
+                syl.text.forEachIndexed { charIdx, _ ->
+                    val absIdx = startChar + charIdx
+                    val box = layout.getBoundingBox(absIdx)
+                    val charCenterX = (box.left + box.right) * 0.5f
+                    val charNormX = ((charCenterX - sylStartX) / sylSpanX).coerceIn(0f, 1f)
+                    val delta = effectiveProgress - charNormX + 0.25f
+                    val wave = when {
+                        delta <= 0f -> 0f
+                        delta < riseSpan -> {
+                            val t = (delta / riseSpan).coerceIn(0f, 1f)
+                            t * t * (3f - 2f * t)
+                        }
+                        delta < riseSpan + fallSpan -> {
+                            val t = (1f - (delta - riseSpan) / fallSpan).coerceIn(0f, 1f)
+                            t * t * (3f - 2f * t)
+                        }
+                        else -> 0f
+                    }
+                    if (wave > 0.01f) {
+                        wavingChars.add(absIdx to wave * sustainBoost)
+                    }
+                }
+            }
+
+            if (wipeBrush != null) {
+                withStyle(SpanStyle(brush = wipeBrush)) {
+                    append(syl.text)
+                }
+            } else {
+                val color = if (rawProgress >= 1f) sungColor else unsungColor
+                withStyle(SpanStyle(color = color)) {
+                    append(syl.text)
+                }
+            }
+            if (!syl.isPartOfWord && sylIdx < line.syllables.lastIndex) {
+                append(' ')
+            }
+        }
+    }
+    Text(
+        text = annotated,
+        textAlign = align,
+        onTextLayout = { textLayout = it },
+        style = TextStyle(
+            fontSize = 30.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 38.sp,
+        ),
+        modifier = modifier.drawWithContent {
+            val layout = textLayout
+            if (layout == null || wavingChars.isEmpty()) {
+                drawContent()
+                return@drawWithContent
+            }
+            wavingChars.forEach { (charIdx, wave) ->
+                if (charIdx < layout.layoutInput.text.length) {
+                    val lineIdx = layout.getLineForOffset(charIdx)
+                    val box = layout.getBoundingBox(charIdx)
+                    val lineTop = layout.getLineTop(lineIdx)
+                    val lineBottom = layout.getLineBottom(lineIdx)
+                    val center = Offset(
+                        (box.left + box.right) * 0.5f,
+                        (lineTop + lineBottom) * 0.5f,
+                    )
+                    val radius = (lineBottom - lineTop) * 0.65f
+                    val glowAlpha = 0.09f * wave
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = glowAlpha),
+                            0.45f to Color.White.copy(alpha = glowAlpha * 0.4f),
+                            1f to Color.Transparent,
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+            }
+            drawContext.canvas.save()
+            wavingChars.forEach { (charIdx, _) ->
+                if (charIdx < layout.layoutInput.text.length) {
+                    val lineIdx = layout.getLineForOffset(charIdx)
+                    val box = layout.getBoundingBox(charIdx)
+                    drawContext.canvas.clipRect(
+                        box.left,
+                        layout.getLineTop(lineIdx),
+                        box.right,
+                        layout.getLineBottom(lineIdx),
+                        ClipOp.Difference,
+                    )
+                }
+            }
+            drawContent()
+            drawContext.canvas.restore()
+
+            wavingChars.forEach { (charIdx, wave) ->
+                if (charIdx < layout.layoutInput.text.length) {
+                    val lineIdx = layout.getLineForOffset(charIdx)
+                    val box = layout.getBoundingBox(charIdx)
+                    val top = layout.getLineTop(lineIdx)
+                    val bottom = layout.getLineBottom(lineIdx)
+                    val baselineY = layout.getLineBaseline(lineIdx)
+                    val pivotX = (box.left + box.right) * 0.5f
+                    scale(
+                        scaleX = 1f,
+                        scaleY = 1f + 0.13f * wave,
+                        pivot = Offset(pivotX, baselineY),
+                    ) {
+                        clipRect(box.left, top, box.right, bottom) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable

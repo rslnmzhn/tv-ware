@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -61,6 +64,7 @@ import com.tvware.launcher.data.LyricsData
 import com.tvware.launcher.data.LyricsIdleGap
 import com.tvware.launcher.ui.theme.LauncherColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -387,26 +391,19 @@ private fun AppleLyricRow(
     val tailEndMs = remember(row) {
         (listOf(row.primary) + row.backgrounds).maxOf { appleLineTailEndMs(it) }
     }
-    val tailAnimating = remember(row.id) { mutableStateOf(false) }
     LaunchedEffect(targetY, instant) {
         motion.request(targetY = targetY, stiffness = stiffness, delayMs = delayMs, instant = instant)
     }
-    LaunchedEffect(motion, isVisible, render, tailEndMs) {
+    LaunchedEffect(motion, isVisible) {
         if (!isVisible) return@LaunchedEffect
-        when (render) {
-            AppleLineRender.ANIMATED -> tailAnimating.value = true
-            AppleLineRender.STATIC_DIM -> tailAnimating.value = false
-            AppleLineRender.STATIC_BRIGHT -> Unit
-        }
-        var lastNanos = withFrameNanos { it }
         while (true) {
-            val now = withFrameNanos { it }
-            val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            lastNanos = now
-            if (dtSec > 0f) motion.advance(now, dtSec)
-            if (render == AppleLineRender.STATIC_BRIGHT) {
-                val tail = appleLineTailActive(tailEndMs, positionMs.longValue)
-                if (tail != tailAnimating.value) tailAnimating.value = tail
+            snapshotFlow { motion.awake.value }.first { it }
+            var lastNanos = withFrameNanos { it }
+            while (motion.awake.value) {
+                val now = withFrameNanos { it }
+                val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastNanos = now
+                if (dtSec > 0f) motion.advance(now, dtSec)
             }
         }
     }
@@ -431,7 +428,10 @@ private fun AppleLyricRow(
         label = "appleRowScale",
     )
 
-    val effectiveRender = if (render == AppleLineRender.STATIC_BRIGHT && tailAnimating.value) {
+    val tailActive by remember(row.id, tailEndMs, positionMs) {
+        derivedStateOf { appleLineTailActive(tailEndMs, positionMs.longValue) }
+    }
+    val effectiveRender = if (render == AppleLineRender.STATIC_BRIGHT && tailActive) {
         AppleLineRender.ANIMATED
     } else {
         render
@@ -488,6 +488,7 @@ private fun AppleLyricRow(
 
 private class AppleRowMotion(initial: Float) {
     val position = mutableFloatStateOf(initial)
+    val awake = mutableStateOf(false)
     private var velocity = 0f
     private var target = initial
     private var stiffness = 150f
@@ -501,6 +502,7 @@ private class AppleRowMotion(initial: Float) {
             this.target = targetY
             velocity = 0f
             if (position.floatValue != targetY) position.floatValue = targetY
+            awake.value = false
             return
         }
         val pending = pendingTarget
@@ -509,6 +511,7 @@ private class AppleRowMotion(initial: Float) {
         pendingTarget = targetY
         pendingStiffness = stiffness
         pendingAtNanos = System.nanoTime() + delayMs * 1_000_000L
+        awake.value = true
     }
 
     fun advance(nowNanos: Long, dtSec: Float) {
@@ -526,6 +529,7 @@ private class AppleRowMotion(initial: Float) {
         ) {
             if (current != target) position.floatValue = target
             velocity = 0f
+            awake.value = false
             return
         }
         val (next, nextVelocity) = appleSpringStep(

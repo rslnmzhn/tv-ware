@@ -15,9 +15,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -29,6 +29,7 @@ import com.tvware.launcher.data.SPECTRUM_RELEASE_TAU_SECONDS
 import com.tvware.launcher.data.SPECTRUM_SEGMENT_LEVELS
 import com.tvware.launcher.data.advanceSpectrumBar
 import com.tvware.launcher.data.fillSpectrumBars
+import com.tvware.launcher.data.hasSpectrumVisualChanged
 import com.tvware.launcher.data.spectrumLitSegments
 import com.tvware.launcher.data.spectrumSmoothingAlpha
 import kotlin.math.min
@@ -44,12 +45,25 @@ internal object DreamSpectrumCapture {
     private val targetLock = Any()
     private val targetBars = FloatArray(SPECTRUM_BAR_COUNT)
     private val currentBars = FloatArray(SPECTRUM_BAR_COUNT)
+    private val shownLit = FloatArray(SPECTRUM_BAR_COUNT) { -1f }
     private var session: DreamSpectrumSession? = null
     private var choreographer: Choreographer? = null
     private var frameScheduled = false
     private var lastFrameNanos = 0L
     @Volatile
     private var available = false
+
+    // Cached per-size column geometry and reusable batched path; rebuilt only on resize.
+    private var cachedWidth = -1f
+    private var cachedHeight = -1f
+    private var columnCount = 0
+    private var segment = 0f
+    private var horizontalGap = 0f
+    private var verticalGap = 0f
+    private var columnLower = IntArray(0)
+    private var columnFraction = FloatArray(0)
+    private var columnX = FloatArray(0)
+    private val segmentPath = Path()
 
     /** Read only inside Canvas draw lambdas; changes invalidate draw without recomposition. */
     val frameTick = mutableIntStateOf(0)
@@ -72,6 +86,7 @@ internal object DreamSpectrumCapture {
         available = false
         targetBars.fill(0f)
         currentBars.fill(0f)
+        shownLit.fill(-1f)
         lastFrameNanos = 0L
         frameScheduled = false
         val newSession = DreamSpectrumSession(
@@ -87,6 +102,7 @@ internal object DreamSpectrumCapture {
     private fun onSessionAvailable() {
         if (owners.isEmpty()) return
         available = true
+        shownLit.fill(-1f)
         choreographer = Choreographer.getInstance()
         lastFrameNanos = 0L
         scheduleFrame()
@@ -127,7 +143,9 @@ internal object DreamSpectrumCapture {
                 currentBars[index] = if (value < 0.001f) 0f else value
             }
         }
-        frameTick.intValue++
+        if (available && hasSpectrumVisualChanged(currentBars, shownLit)) {
+            frameTick.intValue++
+        }
         scheduleFrame()
     }
 
@@ -141,7 +159,44 @@ internal object DreamSpectrumCapture {
         session = null
         targetBars.fill(0f)
         currentBars.fill(0f)
+        shownLit.fill(-1f)
         frameTick.intValue++
+    }
+
+    private fun updateGeometry(width: Float, height: Float) {
+        val levels = SPECTRUM_SEGMENT_LEVELS
+        // 16 square rows fill the height exactly; columns fill the full width edge to edge.
+        val unit = height / (levels - GAP_RATIO)
+        segment = unit * (1f - GAP_RATIO)
+        verticalGap = unit * GAP_RATIO
+        val columns = ((width + verticalGap) / (segment + verticalGap)).toInt().coerceAtLeast(1)
+        columnCount = columns
+        horizontalGap = if (columns > 1) {
+            ((width - columns * segment) / (columns - 1)).coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        if (columnLower.size < columns) {
+            columnLower = IntArray(columns)
+            columnFraction = FloatArray(columns)
+            columnX = FloatArray(columns)
+        }
+        val maxIndex = SPECTRUM_BAR_COUNT - 1
+        val positionScale = if (columns > 1) maxIndex.toFloat() / (columns - 1) else 0f
+        for (column in 0 until columns) {
+            val position = column * positionScale
+            val lower = position.toInt()
+            if (lower >= maxIndex) {
+                columnLower[column] = maxIndex
+                columnFraction[column] = 0f
+            } else {
+                columnLower[column] = lower
+                columnFraction[column] = position - lower
+            }
+            columnX[column] = column * (segment + horizontalGap)
+        }
+        cachedWidth = width
+        cachedHeight = height
     }
 
     fun draw(scope: DrawScope) {
@@ -150,45 +205,33 @@ internal object DreamSpectrumCapture {
         val width = scope.size.width
         val height = scope.size.height
         if (width <= 0f || height <= 0f) return
-        // 16 square rows fill the height exactly; columns fill the full width edge to edge.
-        val unit = height / (levels - GAP_RATIO)
-        val segment = unit * (1f - GAP_RATIO)
-        val verticalGap = unit * GAP_RATIO
-        if (segment <= 0f) return
-        val columns = ((width + verticalGap) / (segment + verticalGap)).toInt().coerceAtLeast(1)
-        val horizontalGap = if (columns > 1) {
-            ((width - columns * segment) / (columns - 1)).coerceAtLeast(0f)
-        } else {
-            0f
-        }
+        if (width != cachedWidth || height != cachedHeight) updateGeometry(width, height)
+        if (segment <= 0f || columnCount <= 0) return
         val maxIndex = SPECTRUM_BAR_COUNT - 1
-        val positionScale = if (columns > 1) maxIndex.toFloat() / (columns - 1) else 0f
-        for (column in 0 until columns) {
+        val step = segment + verticalGap
+        val path = segmentPath.asAndroidPath()
+        path.rewind()
+        for (column in 0 until columnCount) {
             // Stretch/interpolate the 48 real FFT bars across all columns, low to high,
             // without mirroring or repeating any band.
-            val position = column * positionScale
-            val lower = position.toInt()
+            val lower = columnLower[column]
             val level = if (lower >= maxIndex) {
                 currentBars[maxIndex]
             } else {
-                val fraction = position - lower
                 val a = currentBars[lower]
                 val b = currentBars[lower + 1]
-                a + (b - a) * fraction
+                a + (b - a) * columnFraction[column]
             }
             val lit = spectrumLitSegments(level, levels)
             if (lit <= 0) continue
-            val x = column * (segment + horizontalGap)
+            val x = columnX[column]
+            val right = x + segment
             for (segmentIndex in 0 until lit) {
-                val bottom = height - segmentIndex * (segment + verticalGap)
-                val top = bottom - segment
-                scope.drawRect(
-                    color = Color.White,
-                    topLeft = Offset(x, top),
-                    size = Size(segment, segment),
-                )
+                val bottom = height - segmentIndex * step
+                path.addRect(x, bottom - segment, right, bottom, android.graphics.Path.Direction.CW)
             }
         }
+        scope.drawPath(segmentPath, Color.White)
     }
 }
 

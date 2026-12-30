@@ -59,6 +59,7 @@ internal fun WallpaperVideoHost(
     var surfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     val currentOnFailed by rememberUpdatedState(onFailed)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val blurCache = remember { VideoWallpaperBlurCache() }
 
     val texture = surfaceTexture
     DisposableEffect(file, texture, resumed) {
@@ -92,20 +93,63 @@ internal fun WallpaperVideoHost(
                 }
             }
         },
-        update = { view -> applyVideoWallpaperBlur(view, blurPercent) },
+        update = { view -> applyVideoWallpaperBlur(view, blurPercent, blurCache) },
         modifier = modifier,
     )
 }
 
-internal fun applyVideoWallpaperBlur(view: TextureView, percent: Int) {
-    val radiusDp = backgroundBlurRadiusDp(percent)
-    if (radiusDp <= 0f) {
-        view.setRenderEffect(null)
-        return
+internal class VideoWallpaperBlurCache {
+    private var appliedRadiusPx = Float.NaN
+
+    /** Returns the blur radius in px to apply, or null when the view already has it. */
+    fun radiusPxToApply(percent: Int, density: Float): Float? {
+        val radiusDp = backgroundBlurRadiusDp(percent)
+        val radiusPx = if (radiusDp <= 0f) 0f else radiusDp * density
+        if (radiusPx == appliedRadiusPx) return null
+        appliedRadiusPx = radiusPx
+        return radiusPx
     }
-    val radiusPx = radiusDp * view.resources.displayMetrics.density
-    val effect = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+}
+
+internal fun applyVideoWallpaperBlur(
+    view: TextureView,
+    percent: Int,
+    cache: VideoWallpaperBlurCache,
+) {
+    val radiusPx = cache.radiusPxToApply(percent, view.resources.displayMetrics.density) ?: return
+    val effect = if (radiusPx <= 0f) {
+        null
+    } else {
+        RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+    }
     view.setRenderEffect(effect)
+}
+
+internal class WallpaperPlaybackClock {
+    private var firstPtsUs = -1L
+    private var baseNs = 0L
+
+    fun reset() {
+        firstPtsUs = -1L
+        baseNs = 0L
+    }
+
+    /** Delay before rendering a frame with [ptsUs], measured from [nowNs]. */
+    fun delayNanos(ptsUs: Long, nowNs: Long): Long {
+        val pts = ptsUs.coerceAtLeast(0L)
+        if (firstPtsUs < 0L) {
+            firstPtsUs = pts
+            baseNs = nowNs
+            return 0L
+        }
+        val elapsedUs = (pts - firstPtsUs).coerceAtLeast(0L)
+        val delayNs = elapsedUs * 1_000L - (nowNs - baseNs)
+        return delayNs.coerceIn(0L, MAX_FRAME_DELAY_NS)
+    }
+
+    private companion object {
+        const val MAX_FRAME_DELAY_NS = 10_000_000_000L
+    }
 }
 
 /**
@@ -143,7 +187,6 @@ private class SilentVideoWallpaperPlayer(
     private fun runLoop() {
         var failures = 0
         while (running) {
-            var playedToEnd = false
             var extractor: MediaExtractor? = null
             var codec: MediaCodec? = null
             var surface: Surface? = null
@@ -177,27 +220,17 @@ private class SilentVideoWallpaperPlayer(
                 decoder.start()
 
                 val bufferInfo = MediaCodec.BufferInfo()
-                var inputDone = false
-                var outputDone = false
-                var firstPtsUs = -1L
-                var baseNs = 0L
-                while (running && !outputDone) {
-                    if (!inputDone) {
-                        val inputIndex = decoder.dequeueInputBuffer(10_000L)
-                        if (inputIndex >= 0) {
-                            val inputBuffer = decoder.getInputBuffer(inputIndex)
-                            if (inputBuffer == null) {
-                                decoder.queueInputBuffer(
-                                    inputIndex,
-                                    0,
-                                    0,
-                                    0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                inputDone = true
-                            } else {
-                                val sampleSize = mediaExtractor.readSampleData(inputBuffer, 0)
-                                if (sampleSize < 0) {
+                val clock = WallpaperPlaybackClock()
+                while (running) {
+                    var inputDone = false
+                    var outputDone = false
+                    clock.reset()
+                    while (running && !outputDone) {
+                        if (!inputDone) {
+                            val inputIndex = decoder.dequeueInputBuffer(10_000L)
+                            if (inputIndex >= 0) {
+                                val inputBuffer = decoder.getInputBuffer(inputIndex)
+                                if (inputBuffer == null) {
                                     decoder.queueInputBuffer(
                                         inputIndex,
                                         0,
@@ -207,57 +240,63 @@ private class SilentVideoWallpaperPlayer(
                                     )
                                     inputDone = true
                                 } else {
-                                    decoder.queueInputBuffer(
-                                        inputIndex,
-                                        0,
-                                        sampleSize,
-                                        mediaExtractor.sampleTime.coerceAtLeast(0L),
-                                        mediaExtractor.sampleFlags,
-                                    )
-                                    mediaExtractor.advance()
-                                }
-                            }
-                        }
-                    }
-
-                    val outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000L)
-                    when {
-                        outputIndex >= 0 -> {
-                            val endOfStream =
-                                (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                            if (endOfStream) {
-                                decoder.releaseOutputBuffer(outputIndex, false)
-                                outputDone = true
-                            } else {
-                                val ptsUs = bufferInfo.presentationTimeUs.coerceAtLeast(0L)
-                                if (firstPtsUs < 0L) {
-                                    firstPtsUs = ptsUs
-                                    baseNs = System.nanoTime()
-                                }
-                                val targetNs = baseNs + (ptsUs - firstPtsUs).coerceAtLeast(0L) * 1_000L
-                                val waitNs = (targetNs - System.nanoTime()).coerceAtMost(10_000_000_000L)
-                                if (waitNs > 0L) {
-                                    try {
-                                        Thread.sleep(
-                                            waitNs / 1_000_000L,
-                                            (waitNs % 1_000_000L).toInt().coerceIn(0, 999_999),
+                                    val sampleSize = mediaExtractor.readSampleData(inputBuffer, 0)
+                                    if (sampleSize < 0) {
+                                        decoder.queueInputBuffer(
+                                            inputIndex,
+                                            0,
+                                            0,
+                                            0L,
+                                            MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                                         )
-                                    } catch (_: InterruptedException) {
-                                        // Stop flag is checked below.
+                                        inputDone = true
+                                    } else {
+                                        decoder.queueInputBuffer(
+                                            inputIndex,
+                                            0,
+                                            sampleSize,
+                                            mediaExtractor.sampleTime.coerceAtLeast(0L),
+                                            mediaExtractor.sampleFlags,
+                                        )
+                                        mediaExtractor.advance()
                                     }
                                 }
-                                if (!running) {
-                                    decoder.releaseOutputBuffer(outputIndex, false)
-                                    break
-                                }
-                                decoder.releaseOutputBuffer(outputIndex, true)
                             }
                         }
-                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
-                        else -> Unit
+
+                        val outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        when {
+                            outputIndex >= 0 -> {
+                                val endOfStream =
+                                    (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                                // Some decoders flag the final picture itself as EOS.
+                                outputDone = endOfStream
+                                if (endOfStream && bufferInfo.size == 0) {
+                                    decoder.releaseOutputBuffer(outputIndex, false)
+                                } else {
+                                    val waitNs = clock.delayNanos(
+                                        bufferInfo.presentationTimeUs,
+                                        System.nanoTime(),
+                                    )
+                                    if (waitNs > 0L) sleepNanos(waitNs)
+                                    if (!running) {
+                                        decoder.releaseOutputBuffer(outputIndex, false)
+                                        break
+                                    }
+                                    decoder.releaseOutputBuffer(outputIndex, true)
+                                }
+                            }
+                            outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
+                            else -> Unit
+                        }
                     }
+                    if (!running || !outputDone) break
+                    failures = 0
+                    // Reuse the same decoder, surface and extractor for the next loop.
+                    mediaExtractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    decoder.flush()
+                    sleepNanos(REPLAY_DELAY_NS)
                 }
-                playedToEnd = outputDone && running
             } catch (_: Throwable) {
                 if (running) failures++
             } finally {
@@ -268,21 +307,28 @@ private class SilentVideoWallpaperPlayer(
             }
 
             if (!running) break
-            if (playedToEnd) {
-                failures = 0
-                Thread.sleep(24L)
-            } else {
-                failures++
-                if (failures >= MAX_FAILURES) {
-                    onFailure()
-                    return
-                }
-                Thread.sleep(500L)
+            if (failures >= MAX_FAILURES) {
+                onFailure()
+                return
             }
+            sleepNanos(FAILURE_RETRY_NS)
+        }
+    }
+
+    private fun sleepNanos(waitNs: Long) {
+        try {
+            Thread.sleep(
+                waitNs / 1_000_000L,
+                (waitNs % 1_000_000L).toInt().coerceIn(0, 999_999),
+            )
+        } catch (_: InterruptedException) {
+            // Stop flag is checked by the loop.
         }
     }
 
     private companion object {
         const val MAX_FAILURES = 3
+        const val REPLAY_DELAY_NS = 24_000_000L
+        const val FAILURE_RETRY_NS = 500_000_000L
     }
 }

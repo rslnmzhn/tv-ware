@@ -132,7 +132,7 @@ internal fun rememberLyricsPlaybackClock(
         media.isPlaying,
         syncOffsetMs,
     ) {
-        mutableStateOf(findLyricsIdleGap(lyrics.lines, position.longValue, lyrics.syncType))
+        mutableStateOf(findLyricsIdleGap(lyrics.lines, initialPositionMs, lyrics.syncType))
     }
 
     LaunchedEffect(

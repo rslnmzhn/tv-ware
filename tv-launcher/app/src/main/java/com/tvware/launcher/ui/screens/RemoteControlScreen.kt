@@ -172,14 +172,8 @@ fun RemoteControlScreen(
                     text = "Явное разрешение ТВ на тапы, удержания, свайпы и текст. Работает только во время активной трансляции этого подключения.",
                     style = TextStyle(fontSize = 13.sp, color = LauncherColors.TextSecondary),
                 )
-                val touchModeLabel = when {
-                    !remote.touchServiceReady -> "недоступна"
-                    remote.touchMode == "gesture" -> "жесты (dispatchGesture)"
-                    remote.touchMode == "dpad" -> "D-pad эмуляция касаний (ТВ без touch/faketouch)"
-                    else -> "недоступна"
-                }
                 Text(
-                    text = "Служба управления: $touchModeLabel · Удалённый ввод (IME): ${if (remote.textInputReady) "активен" else "не выбран"}",
+                    text = "Служба жестов: ${if (remote.touchServiceReady) "доступна" else "недоступна"} · Удалённый ввод (IME): ${if (remote.textInputReady) "активен" else "не выбран"}",
                     style = TextStyle(fontSize = 13.sp, color = LauncherColors.TextMuted),
                 )
                 if (!notificationsGranted) {

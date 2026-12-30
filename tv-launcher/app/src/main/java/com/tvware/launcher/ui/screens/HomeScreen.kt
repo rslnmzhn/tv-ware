@@ -216,15 +216,24 @@ fun HomeScreen(
                 }
             },
     ) {
+        val launcherWallpaperMedia = uiState.mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER
+        val displayMedia = uiState.mediaState.activeMedia ?: lastMedia
+        val mediaCovering = displayMedia != null && mediaProgress >= 1f
         LauncherBackground(
             mode = uiState.backgroundMode,
             customBitmap = uiState.customBackgroundBitmap,
             blurPercent = uiState.backgroundBlurPercent,
+            scrimAlpha = if (mediaCovering) {
+                if (launcherWallpaperMedia) 0f else 0.72f
+            } else {
+                0.52f
+            },
         )
 
-        val launcherWallpaperMedia = uiState.mediaScreenBackground == MediaScreenBackground.LAUNCHER_WALLPAPER
         val glowArtwork = playingArtwork ?: lastGlowArtwork
-        if (glowArtwork != null && glowAlpha > 0f && !(launcherWallpaperMedia && uiState.showMediaScreen)) {
+        if (glowArtwork != null && glowAlpha > 0f && !mediaCovering &&
+            !(launcherWallpaperMedia && uiState.showMediaScreen)
+        ) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -263,6 +272,9 @@ fun HomeScreen(
                     }
                 }
                 .onPreviewKeyEvent { uiState.showMediaScreen }
+                .drawWithContent {
+                    if (!mediaCovering) drawContent()
+                }
                 .graphicsLayer {
                     translationY = size.height * 0.14f * mediaProgress
                     // Launcher-wallpaper media background shows the root video host behind HomeScreen,
@@ -452,7 +464,6 @@ fun HomeScreen(
             }
         }
 
-        val displayMedia = uiState.mediaState.activeMedia ?: lastMedia
         if ((uiState.showMediaScreen || mediaProgress > 0f) && displayMedia != null) {
             MediaScreen(
                 media = displayMedia,
@@ -476,6 +487,7 @@ fun HomeScreen(
                 onToggleLyrics = onToggleLyrics,
                 onOpenApp = onOpenMediaApp,
                 onScrollToApps = onDismissMediaScreen,
+                drawLauncherBackground = !mediaCovering,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
