@@ -4,12 +4,14 @@ import androidx.compose.runtime.Immutable
 
 internal const val BRIGHTNESS_HOLD_THRESHOLD_MS = 550L
 internal const val BRIGHTNESS_STEP_INTERVAL_MS = 50L
+internal const val BRIGHTNESS_REPEAT_START_DELAY_MS = 400L
 internal const val BRIGHTNESS_MIN_PERCENT = 15
 internal const val BRIGHTNESS_MAX_PERCENT = 100
 internal const val BRIGHTNESS_MAX_HOLD_MS = 12_000L
 internal const val BRIGHTNESS_INDICATOR_HIDE_MS = 1_500L
 internal const val BRIGHTNESS_KEY_DEBOUNCE_MS = 40L
-internal const val BRIGHTNESS_CAPTURE_TIMEOUT_MS = 3_000L
+internal const val BRIGHTNESS_BOUNCE_TIMEOUT_MS = 500L
+internal const val BRIGHTNESS_CAPTURE_TIMEOUT_MS = 12_000L
 
 internal const val BRIGHTNESS_MUTE_KEYCODE = 164
 internal const val BRIGHTNESS_VOLUME_UP_KEYCODE = 24
@@ -77,10 +79,13 @@ internal class BrightnessGestureEngine(
         private set
     var maxHoldAtMs: Long = 0L
         private set
+    var repeatStartAtMs: Long = 0L
+        private set
     var activeVolumeKey: Int? = null
         private set
 
     private var muteBounceIgnored = false
+    private var muteBounceAtMs = NO_KEY_TIME_MS
     private var lastMuteUpAtMs = NO_KEY_TIME_MS
     private val capturedVolumes = HashMap<Int, Long>(2)
     private val lastVolumeUpAtMs = HashMap<Int, Long>(2)
@@ -131,17 +136,24 @@ internal class BrightnessGestureEngine(
             // Swallow the stale press/retries until its UP arrives.
             return MuteKeyDecision.CONSUME
         }
-        if (muteBounceIgnored) return MuteKeyDecision.CONSUME
+        if (muteBounceIgnored) {
+            if (nowMs - muteBounceAtMs <= BRIGHTNESS_BOUNCE_TIMEOUT_MS) {
+                return MuteKeyDecision.CONSUME
+            }
+            muteBounceIgnored = false
+        }
         if (muteHeld) return MuteKeyDecision.CONSUME
-        if (repeatCount > 0) return MuteKeyDecision.IGNORE
+        if (repeatCount > 0) return MuteKeyDecision.CONSUME
         if (nowMs - lastMuteUpAtMs < BRIGHTNESS_KEY_DEBOUNCE_MS) {
             muteBounceIgnored = true
+            muteBounceAtMs = nowMs
             return MuteKeyDecision.CONSUME
         }
         muteHeld = true
         combinationUsed = false
         muteDownAtMs = nowMs
         maxHoldAtMs = nowMs + BRIGHTNESS_MAX_HOLD_MS
+        repeatStartAtMs = 0L
         activeVolumeKey = null
         return MuteKeyDecision.CONSUME
     }
@@ -157,6 +169,7 @@ internal class BrightnessGestureEngine(
         }
         if (muteBounceIgnored) {
             muteBounceIgnored = false
+            muteBounceAtMs = NO_KEY_TIME_MS
             lastMuteUpAtMs = nowMs
             return MuteKeyDecision.CONSUME
         }
@@ -166,6 +179,7 @@ internal class BrightnessGestureEngine(
             muteHeld = false
             combinationUsed = false
             activeVolumeKey = null
+            repeatStartAtMs = 0L
             maxHoldAtMs = 0L
             lastMuteUpAtMs = nowMs
             if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
@@ -193,6 +207,7 @@ internal class BrightnessGestureEngine(
                     capturedVolumes[keyCode] = nowMs
                     activeVolumeKey = keyCode
                     applyStep(keyCode, nowMs)
+                    repeatStartAtMs = nowMs + BRIGHTNESS_REPEAT_START_DELAY_MS
                 }
                 return MuteKeyDecision.CONSUME
             }
@@ -205,6 +220,7 @@ internal class BrightnessGestureEngine(
             }
             activeVolumeKey = keyCode
             applyStep(keyCode, nowMs)
+            repeatStartAtMs = nowMs + BRIGHTNESS_REPEAT_START_DELAY_MS
             return MuteKeyDecision.CONSUME
         }
         if (captured) {
@@ -225,14 +241,15 @@ internal class BrightnessGestureEngine(
             combinationUsed = true
             capturedVolumes.remove(keyCode)
             activeVolumeKey = null
+            repeatStartAtMs = 0L
             lastVolumeUpAtMs[keyCode] = nowMs
             if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
             return MuteKeyDecision.CONSUME
         }
         if (captured) {
             capturedVolumes.remove(keyCode)
-            if (activeVolumeKey == keyCode) activeVolumeKey = null
             activeVolumeKey = null
+            repeatStartAtMs = 0L
             lastVolumeUpAtMs[keyCode] = nowMs
             if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
             return MuteKeyDecision.CONSUME
@@ -247,6 +264,7 @@ internal class BrightnessGestureEngine(
     /** One smooth auto-repeat step for the active captured rocker direction. */
     fun onRepeatTick(nowMs: Long): Boolean {
         if (!enabled || !muteHeld) return false
+        if (nowMs < repeatStartAtMs) return false
         val key = activeVolumeKey ?: return false
         val direction = if (key == BRIGHTNESS_VOLUME_UP_KEYCODE) 1 else -1
         val next = (brightnessPercent + direction).coerceIn(
@@ -265,6 +283,7 @@ internal class BrightnessGestureEngine(
         muteHeld = false
         combinationUsed = false
         activeVolumeKey = null
+        repeatStartAtMs = 0L
         maxHoldAtMs = 0L
         muteAwaitingLostUp = true
         if (indicatorVisible) indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
@@ -297,7 +316,9 @@ internal class BrightnessGestureEngine(
         combinationUsed = false
         muteAwaitingLostUp = false
         muteBounceIgnored = false
+        muteBounceAtMs = NO_KEY_TIME_MS
         activeVolumeKey = null
+        repeatStartAtMs = 0L
         maxHoldAtMs = 0L
         capturedVolumes.clear()
         brightnessPercent = BRIGHTNESS_MAX_PERCENT

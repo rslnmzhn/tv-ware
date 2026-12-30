@@ -122,7 +122,11 @@ class BrightnessMuteController(context: Context) {
         val now = SystemClock.uptimeMillis()
         mainHandler.removeCallbacks(repeatRunnable)
         if (engine.canStepNext()) {
-            mainHandler.postDelayed(repeatRunnable, BRIGHTNESS_STEP_INTERVAL_MS)
+            val remaining = engine.repeatStartAtMs - now
+            mainHandler.postDelayed(
+                repeatRunnable,
+                if (remaining > 0L) remaining else BRIGHTNESS_STEP_INTERVAL_MS,
+            )
         }
         mainHandler.removeCallbacks(maxHoldRunnable)
         if (engine.muteHeld) {

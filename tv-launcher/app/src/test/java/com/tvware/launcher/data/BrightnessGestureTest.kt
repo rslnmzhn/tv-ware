@@ -12,6 +12,7 @@ class BrightnessGestureTest {
     private val threshold = BRIGHTNESS_HOLD_THRESHOLD_MS
     private val debounce = BRIGHTNESS_KEY_DEBOUNCE_MS
     private val hideDelay = BRIGHTNESS_INDICATOR_HIDE_MS
+    private val repeatDelay = BRIGHTNESS_REPEAT_START_DELAY_MS
 
     private fun holdMute(engine: BrightnessGestureEngine, at: Long) {
         assertEquals(MuteKeyDecision.CONSUME, engine.onMuteDown(at, 0))
@@ -98,16 +99,22 @@ class BrightnessGestureTest {
         val engine = BrightnessGestureEngine(initialEnabled = true)
         val down = 5_000_000L
         holdMute(engine, down)
-        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, down + 100, 0))
+        val press = down + 100
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, press, 0))
         assertEquals(99, engine.brightnessPercent)
-        assertTrue(engine.onRepeatTick(down + 150))
+        // A click before the initial repeat delay is exactly one percentage point.
+        assertFalse(engine.onRepeatTick(press + repeatDelay - 1))
+        assertEquals(99, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(press + repeatDelay))
         assertEquals(98, engine.brightnessPercent)
-        assertTrue(engine.onRepeatTick(down + 200))
+        assertTrue(engine.onRepeatTick(press + repeatDelay + step()))
         assertEquals(97, engine.brightnessPercent)
         // Hardware repeat events must not double-step while the timer handles repeats.
-        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, down + 220, 2))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, press + repeatDelay + step() + 10, 2))
         assertEquals(97, engine.brightnessPercent)
-        repeat(200) { engine.onRepeatTick(down + 250 + it * step()) }
+        repeat(200) {
+            engine.onRepeatTick(press + repeatDelay + 2 * step() + it * step())
+        }
         assertEquals(BRIGHTNESS_MIN_PERCENT, engine.brightnessPercent)
         assertFalse(engine.canStepNext())
         assertFalse(engine.onRepeatTick(down + 1_000_000))
@@ -125,6 +132,7 @@ class BrightnessGestureTest {
         assertEquals(100, upper.brightnessPercent)
         assertTrue(upper.indicatorVisible)
         assertFalse(upper.canStepNext())
+        assertFalse(upper.onRepeatTick(5_100_100 + repeatDelay))
         upper.onVolumeUp(volUp, 5_100_150)
         assertEquals(MuteKeyDecision.CONSUME, upper.onMuteUp(5_100_200))
         assertEquals(100, upper.brightnessPercent)
@@ -148,21 +156,23 @@ class BrightnessGestureTest {
         assertEquals(94, engine.brightnessPercent)
         assertEquals(volDown, engine.activeVolumeKey)
         // Switch to VOL+ while VOL- is still captured.
-        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volUp, t + 2_050, 0))
+        val switch = t + 2_050
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volUp, switch, 0))
         assertEquals(95, engine.brightnessPercent)
         assertEquals(volUp, engine.activeVolumeKey)
-        assertTrue(engine.onRepeatTick(t + 2_100))
+        assertFalse(engine.onRepeatTick(switch + repeatDelay - 1))
+        assertTrue(engine.onRepeatTick(switch + repeatDelay))
         assertEquals(96, engine.brightnessPercent)
 
         // Releasing the old captured key (VOL-) is consumed and stops auto-repeat.
-        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 2_150))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volDown, switch + repeatDelay + 50))
         assertFalse(engine.isRepeating)
-        assertFalse(engine.onRepeatTick(t + 2_200))
+        assertFalse(engine.onRepeatTick(switch + repeatDelay + 100))
         assertEquals(96, engine.brightnessPercent)
 
         // Tail UP of VOL+ is consumed; MUTE release does not mute.
-        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volUp, t + 2_250))
-        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteUp(t + 2_300))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volUp, switch + repeatDelay + 110))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteUp(switch + repeatDelay + 150))
         assertEquals(96, engine.brightnessPercent)
     }
 
@@ -207,7 +217,7 @@ class BrightnessGestureTest {
         holdMute(engine, down)
         engine.onVolumeDown(volDown, down + 100, 0)
         assertEquals(99, engine.brightnessPercent)
-        assertTrue(engine.onRepeatTick(down + 150))
+        assertTrue(engine.onRepeatTick(down + 100 + repeatDelay))
         assertEquals(98, engine.brightnessPercent)
         assertTrue(engine.onMaxHold(down + BRIGHTNESS_MAX_HOLD_MS))
         assertFalse(engine.muteHeld)
@@ -283,15 +293,15 @@ class BrightnessGestureTest {
         val t = 12_000_000L
         holdMute(engine, t)
         engine.onVolumeDown(volDown, t + 100, 0)
-        engine.onRepeatTick(t + 150)
+        engine.onRepeatTick(t + 100 + repeatDelay)
         assertEquals(98, engine.brightnessPercent)
 
-        engine.resetToFull(t + 200)
+        engine.resetToFull(t + 600)
         assertEquals(100, engine.brightnessPercent)
         assertFalse(engine.muteHeld)
         assertFalse(engine.isRepeating)
         assertTrue(engine.indicatorVisible)
-        assertTrue(engine.onIndicatorTimeout(t + 200 + hideDelay))
+        assertTrue(engine.onIndicatorTimeout(t + 600 + hideDelay))
         assertFalse(engine.indicatorVisible)
 
         holdMute(engine, t + 3_000)
@@ -316,6 +326,63 @@ class BrightnessGestureTest {
         assertEquals(100, engine.brightnessPercent)
         assertFalse(engine.muteHeld)
         assertFalse(engine.indicatorVisible)
+    }
+
+    @Test
+    fun clickBeforeRepeatDelayIsOnePercentAndStopsOnRelease() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 13_000_000L
+        holdMute(engine, t)
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 100, 0))
+        assertEquals(99, engine.brightnessPercent)
+        assertFalse(engine.onRepeatTick(t + 100 + repeatDelay - 1))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 200))
+        assertFalse(engine.isRepeating)
+        assertFalse(engine.onRepeatTick(t + 100 + repeatDelay))
+        assertEquals(99, engine.brightnessPercent)
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteUp(t + 250))
+        assertEquals(99, engine.brightnessPercent)
+    }
+
+    @Test
+    fun rockerHeldBeforeMuteIsCapturedOnRepeatWithoutLeaking() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 14_000_000L
+        assertEquals(MuteKeyDecision.IGNORE, engine.onVolumeDown(volDown, t, 0))
+        assertEquals(MuteKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 100, 1))
+        holdMute(engine, t + 150)
+        val repeatAt = t + 200
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, repeatAt, 2))
+        assertEquals(99, engine.brightnessPercent)
+        assertTrue(engine.combinationUsed)
+        assertTrue(engine.isRepeating)
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, repeatAt + 50, 3))
+        assertEquals(99, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(repeatAt + repeatDelay))
+        assertEquals(98, engine.brightnessPercent)
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteUp(t + 700))
+        assertEquals(98, engine.brightnessPercent)
+        // Still-captured rocker tail is consumed until its UP; next standalone press passes.
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeDown(volDown, t + 750, 4))
+        assertEquals(MuteKeyDecision.CONSUME, engine.onVolumeUp(volDown, t + 800))
+        assertEquals(MuteKeyDecision.IGNORE, engine.onVolumeDown(volDown, t + 900, 0))
+        assertEquals(98, engine.brightnessPercent)
+    }
+
+    @Test
+    fun lostBounceUpRecoversAfterTimeoutAndStaleMuteRepeatIsConsumed() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 15_000_000L
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteDown(t, 1))
+        assertFalse(engine.muteHeld)
+        holdMute(engine, t + 100)
+        assertEquals(MuteKeyDecision.SHORT_MUTE, engine.onMuteUp(t + 200))
+        // Bounce DOWN without its UP must not swallow MUTE forever.
+        val bounce = t + 200 + debounce / 2
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteDown(bounce, 0))
+        val real = bounce + BRIGHTNESS_BOUNCE_TIMEOUT_MS + 10
+        assertEquals(MuteKeyDecision.CONSUME, engine.onMuteDown(real, 0))
+        assertEquals(MuteKeyDecision.SHORT_MUTE, engine.onMuteUp(real + 100))
     }
 
     @Test
