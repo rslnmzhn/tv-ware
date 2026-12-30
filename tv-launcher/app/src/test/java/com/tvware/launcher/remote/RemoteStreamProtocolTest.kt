@@ -94,6 +94,82 @@ class RemoteStreamProtocolTest {
     }
 
     @Test
+    fun dpadFallbackMapsTouchAndScrollToGlobalActions() {
+        assertEquals(emptyList<Int>(), RemoteDpadFallback.scrollActions(0f))
+        assertEquals(listOf(RemoteDpadFallback.DPAD_DOWN), RemoteDpadFallback.scrollActions(0.2f))
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_DOWN, RemoteDpadFallback.DPAD_DOWN),
+            RemoteDpadFallback.scrollActions(1.5f),
+        )
+        assertEquals(
+            listOf(
+                RemoteDpadFallback.DPAD_UP,
+                RemoteDpadFallback.DPAD_UP,
+                RemoteDpadFallback.DPAD_UP,
+            ),
+            RemoteDpadFallback.scrollActions(-3f),
+        )
+        assertEquals(8, RemoteDpadFallback.scrollActions(100f).size)
+        assertEquals(8, RemoteDpadFallback.scrollActions(-100f).size)
+
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_CENTER),
+            RemoteDpadFallback.touchActions(
+                points = listOf(100f to 100f),
+                startX = 100f,
+                startY = 100f,
+                width = 1920,
+                height = 1080,
+                moved = false,
+            ),
+        )
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_DOWN),
+            RemoteDpadFallback.touchActions(
+                points = listOf(500f to 500f, 500f to 200f),
+                startX = 500f,
+                startY = 500f,
+                width = 1920,
+                height = 1080,
+                moved = true,
+            ),
+        )
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_UP),
+            RemoteDpadFallback.touchActions(
+                points = listOf(500f to 500f, 500f to 800f),
+                startX = 500f,
+                startY = 500f,
+                width = 1920,
+                height = 1080,
+                moved = true,
+            ),
+        )
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_RIGHT),
+            RemoteDpadFallback.touchActions(
+                points = listOf(800f to 500f, 300f to 500f),
+                startX = 800f,
+                startY = 500f,
+                width = 1920,
+                height = 1080,
+                moved = true,
+            ),
+        )
+        assertEquals(
+            listOf(RemoteDpadFallback.DPAD_LEFT),
+            RemoteDpadFallback.touchActions(
+                points = listOf(300f to 500f, 500f to 500f),
+                startX = 300f,
+                startY = 500f,
+                width = 1920,
+                height = 1080,
+                moved = true,
+            ),
+        )
+    }
+
+    @Test
     fun touchPermissionIsOffByDefaultAndPersists() {
         val dir = Files.createTempDirectory("tvware-touch-store").toFile()
         try {

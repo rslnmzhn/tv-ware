@@ -234,7 +234,7 @@ class RemoteAndroidBridge(
     override suspend fun capabilities(): RemoteCapabilities {
         val touchEnabled = store.isTouchEnabled()
         val service = SleepTimerAccessibilityService.instance
-        val touch = touchEnabled && service?.hasRemoteGestureCapability() == true
+        val touch = touchEnabled && service?.isRemoteTouchAvailable() == true
         val text = touchEnabled && RemoteTextViewService.isReady()
         val stream = context.getSystemService(MediaProjectionManager::class.java) != null
         return RemoteCapabilities(stream = stream, touch = touch, text = text)
@@ -253,7 +253,7 @@ class RemoteAndroidBridge(
     override suspend fun touch(action: String, x: Float, y: Float): String? {
         if (!store.isTouchEnabled()) return "touch_disabled"
         val service = SleepTimerAccessibilityService.instance ?: return "accessibility_unavailable"
-        if (!service.hasRemoteGestureCapability()) return "unsupported"
+        if (!service.isRemoteTouchAvailable()) return "unsupported"
         return withContext(Dispatchers.Main.immediate) {
             service.performRemoteTouch(action, x, y)
         }
@@ -262,7 +262,7 @@ class RemoteAndroidBridge(
     override suspend fun scroll(x: Float, y: Float, delta: Float): String? {
         if (!store.isTouchEnabled()) return "touch_disabled"
         val service = SleepTimerAccessibilityService.instance ?: return "accessibility_unavailable"
-        if (!service.hasRemoteGestureCapability()) return "unsupported"
+        if (!service.isRemoteTouchAvailable()) return "unsupported"
         return withContext(Dispatchers.Main.immediate) {
             service.performRemoteScroll(x, y, delta)
         }

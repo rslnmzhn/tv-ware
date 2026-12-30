@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.roundToInt
 
 data class RemoteMediaStatus(
     val title: String = "",
@@ -247,6 +248,53 @@ object H264Packetizer {
         }
         return data.size >= 3 && data[0] == 0.toByte() && data[1] == 0.toByte() &&
             data[2] == 1.toByte()
+    }
+}
+
+/**
+ * TV firmware without `android.hardware.faketouch` cannot inject gestures at all:
+ * AccessibilityServiceConnection.dispatchGesture() immediately reports failure before
+ * MotionEventInjector runs. This mapper turns normalized touch/scroll intent into D-pad
+ * global actions (focused-item navigation) so touches still affect the TV.
+ */
+object RemoteDpadFallback {
+    const val DPAD_UP = 16
+    const val DPAD_DOWN = 17
+    const val DPAD_LEFT = 18
+    const val DPAD_RIGHT = 19
+    const val DPAD_CENTER = 20
+    const val MAX_STEPS = 8
+
+    fun scrollActions(delta: Float): List<Int> {
+        if (!delta.isFinite() || delta == 0f) return emptyList()
+        val count = kotlin.math.ceil(kotlin.math.abs(delta)).toInt().coerceIn(1, MAX_STEPS)
+        val action = if (delta > 0f) DPAD_DOWN else DPAD_UP
+        return List(count) { action }
+    }
+
+    fun touchActions(
+        points: List<Pair<Float, Float>>,
+        startX: Float,
+        startY: Float,
+        width: Int,
+        height: Int,
+        moved: Boolean,
+    ): List<Int> {
+        if (!moved || points.isEmpty()) return listOf(DPAD_CENTER)
+        val last = points.last()
+        val dx = last.first - startX
+        val dy = last.second - startY
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        return if (kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
+            val count = (kotlin.math.abs(dy) / h * 5f).roundToInt().coerceIn(1, 5)
+            val action = if (dy < 0f) DPAD_DOWN else DPAD_UP
+            List(count) { action }
+        } else {
+            val count = (kotlin.math.abs(dx) / w * 5f).roundToInt().coerceIn(1, 5)
+            val action = if (dx < 0f) DPAD_RIGHT else DPAD_LEFT
+            List(count) { action }
+        }
     }
 }
 

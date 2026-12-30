@@ -27,6 +27,7 @@ data class RemoteUiState(
     val pendingPairs: List<RemotePairRequest> = emptyList(),
     val touchEnabled: Boolean = false,
     val touchServiceReady: Boolean = false,
+    val touchMode: String = "",
     val textInputReady: Boolean = false,
 )
 
@@ -211,7 +212,8 @@ class RemoteController(
             devices = current?.devices?.value ?: store.devices(),
             pendingPairs = current?.pendingPairRequests?.value ?: emptyList(),
             touchEnabled = store.isTouchEnabled(),
-            touchServiceReady = SleepTimerAccessibilityService.instance?.hasRemoteGestureCapability() == true,
+            touchServiceReady = SleepTimerAccessibilityService.instance?.isRemoteTouchAvailable() == true,
+            touchMode = SleepTimerAccessibilityService.instance?.touchInputMode().orEmpty(),
             textInputReady = RemoteTextViewService.isReady(),
         )
     }
