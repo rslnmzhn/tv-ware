@@ -2,6 +2,7 @@ package com.tvware.launcher.remote
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 data class RemoteMediaStatus(
@@ -49,10 +50,45 @@ data class RemoteApp(
         .put("icon", iconPngBase64)
 }
 
+data class RemoteCapabilities(
+    val stream: Boolean,
+    val touch: Boolean,
+    val text: Boolean,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("stream", stream)
+        .put("touch", touch)
+        .put("text", text)
+}
+
+data class RemoteStreamRequest(
+    val maxSize: Int,
+    val fps: Int,
+    val bitrate: Int,
+)
+
+data class RemoteStreamEvent(
+    val state: String,
+    val width: Int,
+    val height: Int,
+    val reason: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("state", state)
+        .put("width", width)
+        .put("height", height)
+        .put("reason", reason)
+}
+
+/** Callbacks from the capture/encoder side; implementations must never block. */
+interface RemoteStreamSink {
+    fun onEvent(event: RemoteStreamEvent)
+    fun onFrame(flags: Int, ptsUs: Long, data: ByteArray)
+}
+
 /**
- * Device capabilities behind the protocol. Every command returns null on success or one of
- * the protocol error codes (`unsupported`, `no_media`, `accessibility_unavailable`, `failed`,
- * `not_found`, `invalid_media`, `too_large`, ...).
+ * Device capabilities and controls behind the protocol. Every command returns null on success
+ * or a protocol error code.
  */
 interface RemoteBridge {
     suspend fun status(): RemoteStatus
@@ -67,6 +103,151 @@ interface RemoteBridge {
     suspend fun commitWallpaper(file: File, mime: String): String?
     suspend fun setWallpaperBlur(percent: Int): String?
     suspend fun setLyricsEnabled(enabled: Boolean): String?
+
+    suspend fun capabilities(): RemoteCapabilities
+    suspend fun startStream(request: RemoteStreamRequest, sink: RemoteStreamSink): String?
+    suspend fun stopStream(reason: String)
+    suspend fun touch(action: String, x: Float, y: Float): String?
+    suspend fun scroll(x: Float, y: Float, delta: Float): String?
+    suspend fun text(text: String): String?
+}
+
+object RemoteStreamProfiles {
+    data class Profile(val maxSize: Int, val fps: Int, val bitrate: Int)
+
+    data class Negotiated(val maxSize: Int, val fps: Int, val bitrate: Int) {
+        fun toRequest() = RemoteStreamRequest(maxSize, fps, bitrate)
+    }
+
+    val profiles = listOf(
+        Profile(960, 15, 1_000_000),
+        Profile(1280, 30, 4_000_000),
+        Profile(1920, 30, 8_000_000),
+        Profile(1920, 60, 15_000_000),
+    )
+
+    const val DEFAULT_MAX_SIZE = 1280
+    const val DEFAULT_FPS = 30
+    const val DEFAULT_BITRATE = 4_000_000
+    const val MIN_BITRATE = 1_000_000
+    const val MAX_BITRATE = 15_000_000
+
+    /**
+     * Picks the highest profile whose size/fps do not exceed the request and caps the bitrate
+     * by both the request and the profile. Unknown/large values are clamped to the top profile.
+     */
+    fun negotiate(maxSize: Int, fps: Int, bitrate: Int): Negotiated {
+        val size = maxSize.coerceIn(profiles.first().maxSize, profiles.last().maxSize)
+        val rate = fps.coerceIn(profiles.first().fps, profiles.last().fps)
+        val bits = bitrate.coerceIn(MIN_BITRATE, MAX_BITRATE)
+        val fitting = profiles.filter { it.maxSize <= size && it.fps <= rate }
+        val profile = fitting.maxByOrNull { it.maxSize.toLong() * it.fps } ?: profiles.first()
+        return Negotiated(
+            maxSize = profile.maxSize,
+            fps = profile.fps,
+            bitrate = minOf(bits, profile.bitrate),
+        )
+    }
+}
+
+/**
+ * Splits MediaCodec H.264 output into one config (SPS/PPS) message and/or one access unit
+ * message with 4-byte Annex B start codes.
+ */
+object H264Packetizer {
+    const val FLAG_CONFIG = 1
+    const val FLAG_KEYFRAME = 2
+
+    data class Packet(val flags: Int, val ptsUs: Long, val data: ByteArray)
+
+    fun packetize(
+        data: ByteArray,
+        codecConfig: Boolean,
+        keyFrame: Boolean,
+        ptsUs: Long,
+    ): List<Packet> {
+        if (data.isEmpty()) return emptyList()
+        val nals = splitNalUnits(data)
+        if (codecConfig) {
+            return listOf(Packet(FLAG_CONFIG, 0L, annexB(nals, data)))
+        }
+        val configNals = nals.filter { nalType(it) == 7 || nalType(it) == 8 }
+        val otherNals = nals.filterNot { nalType(it) == 7 || nalType(it) == 8 }
+        val packets = ArrayList<Packet>(2)
+        if (configNals.isNotEmpty()) {
+            packets.add(Packet(FLAG_CONFIG, 0L, annexB(configNals)))
+        }
+        if (otherNals.isNotEmpty()) {
+            val isKey = keyFrame || otherNals.any { nalType(it) == 5 }
+            packets.add(
+                Packet(
+                    flags = if (isKey) FLAG_KEYFRAME else 0,
+                    ptsUs = ptsUs.coerceAtLeast(0L),
+                    data = annexB(otherNals),
+                ),
+            )
+        }
+        return packets
+    }
+
+    private fun splitNalUnits(data: ByteArray): List<ByteArray> {
+        val starts = ArrayList<Pair<Int, Int>>() // (start code offset, payload offset)
+        var i = 0
+        while (i + 3 <= data.size) {
+            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
+                if (i + 4 <= data.size && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()) {
+                    starts.add(i to i + 4)
+                    i += 4
+                    continue
+                }
+                if (data[i + 2] == 1.toByte()) {
+                    starts.add(i to i + 3)
+                    i += 3
+                    continue
+                }
+            }
+            i++
+        }
+        if (starts.isEmpty()) {
+            return listOf(data)
+        }
+        val result = ArrayList<ByteArray>(starts.size)
+        for (index in starts.indices) {
+            val payloadStart = starts[index].second
+            val payloadEnd = if (index + 1 < starts.size) starts[index + 1].first else data.size
+            if (payloadEnd > payloadStart) {
+                result.add(data.copyOfRange(payloadStart, payloadEnd))
+            }
+        }
+        return result
+    }
+
+    private fun nalType(nal: ByteArray): Int =
+        if (nal.isEmpty()) 0 else nal[0].toInt() and 0x1F
+
+    private fun annexB(nals: List<ByteArray>, original: ByteArray? = null): ByteArray {
+        if (nals.isEmpty()) return original ?: ByteArray(0)
+        // Preserve the original bytes if they already contain Annex B start codes.
+        if (original != null && hasStartCode(original)) return original
+        val out = ByteArrayOutputStream()
+        for (nal in nals) {
+            out.write(byteArrayOf(0, 0, 0, 1))
+            out.write(nal)
+        }
+        return out.toByteArray()
+    }
+
+    private fun annexB(nals: List<ByteArray>): ByteArray = annexB(nals, null)
+
+    private fun hasStartCode(data: ByteArray): Boolean {
+        if (data.size >= 4 && data[0] == 0.toByte() && data[1] == 0.toByte() &&
+            data[2] == 0.toByte() && data[3] == 1.toByte()
+        ) {
+            return true
+        }
+        return data.size >= 3 && data[0] == 0.toByte() && data[1] == 0.toByte() &&
+            data[2] == 1.toByte()
+    }
 }
 
 /** Android key code to AccessibilityService.GLOBAL_ACTION_* mapping (no shell/intent fallback). */

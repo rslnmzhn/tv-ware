@@ -56,6 +56,15 @@ class RemoteServerTest {
         var commitResult: String? = null
         var committedBytes: ByteArray? = null
         var committedMime: String? = null
+        var capabilities = RemoteCapabilities(stream = true, touch = true, text = true)
+        var streamStartError: String? = null
+        var touchError: String? = null
+        var scrollError: String? = null
+        var textError: String? = null
+        val streamRequests = Collections.synchronizedList(mutableListOf<RemoteStreamRequest>())
+        val stopStreamReasons = Collections.synchronizedList(mutableListOf<String>())
+        @Volatile
+        var lastSink: RemoteStreamSink? = null
 
         override suspend fun status(): RemoteStatus = status
         override suspend fun apps(): List<RemoteApp> = listOf(
@@ -118,6 +127,39 @@ class RemoteServerTest {
             calls.add("lyrics:$enabled")
             return null
         }
+
+        override suspend fun capabilities(): RemoteCapabilities = capabilities
+
+        override suspend fun startStream(request: RemoteStreamRequest, sink: RemoteStreamSink): String? {
+            calls.add("stream:${request.maxSize}:${request.fps}:${request.bitrate}")
+            streamStartError?.let { return it }
+            streamRequests.add(request)
+            lastSink = sink
+            return null
+        }
+
+        override suspend fun stopStream(reason: String) {
+            calls.add("stopStream:$reason")
+            stopStreamReasons.add(reason)
+            lastSink = null
+        }
+
+        override suspend fun touch(action: String, x: Float, y: Float): String? {
+            calls.add("touch:$action:${fmt(x)}:${fmt(y)}")
+            return touchError
+        }
+
+        override suspend fun scroll(x: Float, y: Float, delta: Float): String? {
+            calls.add("scroll:${fmt(x)}:${fmt(y)}:${fmt(delta)}")
+            return scrollError
+        }
+
+        private fun fmt(value: Float): String = String.format(java.util.Locale.US, "%.3f", value)
+
+        override suspend fun text(text: String): String? {
+            calls.add("text:$text")
+            return textError
+        }
     }
 
     private class TestEnvironment(
@@ -159,6 +201,7 @@ class RemoteServerTest {
         private val input: InputStream
         private val output: OutputStream
         val pushEvents = Collections.synchronizedList(mutableListOf<JSONObject>())
+        private val pendingBinary = java.util.ArrayDeque<ByteArray>()
         var closed = false
             private set
 
@@ -214,16 +257,77 @@ class RemoteServerTest {
         fun awaitResponse(id: Int): JSONObject {
             val deadline = System.currentTimeMillis() + 5000
             while (System.currentTimeMillis() < deadline) {
-                val text = readTextMessageOrNull() ?: error("connection closed awaiting id=$id")
-                val json = JSONObject(text)
-                if (json.has("event")) {
-                    pushEvents.add(json)
-                    continue
+                val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                val frame = readRawFrame(remaining) ?: error("connection closed awaiting id=$id")
+                when (frame.first) {
+                    0x2 -> {
+                        pendingBinary.addLast(frame.second)
+                        continue
+                    }
+                    0x1 -> {
+                        val json = JSONObject(String(frame.second, StandardCharsets.UTF_8))
+                        if (json.has("event")) {
+                            pushEvents.add(json)
+                            continue
+                        }
+                        if (json.opt("id") == id) return json
+                    }
+                    else -> continue
                 }
-                if (json.opt("id") == id) return json
             }
             error("timeout awaiting response id=$id")
         }
+
+        fun readRawFrame(timeoutMs: Int = 3000): Pair<Int, ByteArray>? {
+            socket.soTimeout = timeoutMs.coerceAtLeast(1)
+            return try {
+                readMessage()
+            } catch (_: SocketTimeoutException) {
+                null
+            } catch (_: EOFException) {
+                closed = true
+                null
+            }
+        }
+
+        fun nextStreamEvent(timeoutMs: Int = 3000): JSONObject? {
+            synchronized(pushEvents) {
+                val index = pushEvents.indexOfFirst { it.optString("event") == "stream" }
+                if (index >= 0) return pushEvents.removeAt(index)
+            }
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                val frame = readRawFrame(remaining) ?: return null
+                when (frame.first) {
+                    0x2 -> pendingBinary.addLast(frame.second)
+                    0x1 -> {
+                        val json = JSONObject(String(frame.second, StandardCharsets.UTF_8))
+                        if (json.optString("event") == "stream") return json
+                        pushEvents.add(json)
+                    }
+                    0x8 -> return null
+                }
+            }
+            return null
+        }
+
+        fun nextBinaryFrame(timeoutMs: Int = 3000): ByteArray? {
+            if (pendingBinary.isNotEmpty()) return pendingBinary.removeFirst()
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                val frame = readRawFrame(remaining) ?: return null
+                when (frame.first) {
+                    0x2 -> return frame.second
+                    0x1 -> pushEvents.add(JSONObject(String(frame.second, StandardCharsets.UTF_8)))
+                    0x8 -> return null
+                }
+            }
+            return null
+        }
+
+
 
         fun readEvent(timeoutMs: Long = 3000): JSONObject? {
             val deadline = System.currentTimeMillis() + timeoutMs
@@ -358,6 +462,255 @@ class RemoteServerTest {
 
     private fun jsonOf(vararg pairs: Pair<String, Any>): JSONObject =
         JSONObject().apply { pairs.forEach { (key, value) -> put(key, value) } }
+
+    private fun awaitCondition(timeoutMs: Long = 3000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        assertTrue("condition timed out", condition())
+    }
+
+    private fun assertPts(packet: ByteArray, expected: Long) {
+        var actual = 0L
+        for (i in 0 until 8) {
+            actual = (actual shl 8) or (packet[1 + i].toLong() and 0xFF)
+        }
+        assertEquals(expected, actual)
+    }
+
+    @Test
+    fun streamCapabilitiesFramesTouchAndTwoClientConflict() {
+        val env = TestEnvironment(RemoteLimits(requestBurst = 1000, requestPerSecond = 1000.0))
+        try {
+            TestClient(env.identity.fingerprintHex, "127.0.0.1", env.port).use { c1 ->
+                TestClient(env.identity.fingerprintHex, "127.0.0.1", env.port).use { c2 ->
+                    c1.sendText(jsonOf("op" to "pair", "id" to 500, "name" to "Client One").toString())
+                    val p1 = awaitPending(env.server)
+                    assertTrue(env.server.approvePair(p1.id))
+                    assertTrue(c1.awaitResponse(500).getBoolean("ok"))
+                    c2.sendText(jsonOf("op" to "pair", "id" to 501, "name" to "Client Two").toString())
+                    val p2 = awaitPending(env.server)
+                    assertTrue(env.server.approvePair(p2.id))
+                    assertTrue(c2.awaitResponse(501).getBoolean("ok"))
+
+                    var response = c1.request(1, jsonOf("op" to "capabilities"))
+                    assertTrue(response.getBoolean("ok"))
+                    var caps = response.getJSONObject("data")
+                    assertEquals(3, caps.length())
+                    assertTrue(caps.getBoolean("stream"))
+                    assertTrue(caps.getBoolean("touch"))
+                    assertTrue(caps.getBoolean("text"))
+
+                    env.bridge.capabilities = RemoteCapabilities(stream = false, touch = false, text = false)
+                    caps = c1.request(2, jsonOf("op" to "capabilities")).getJSONObject("data")
+                    assertFalse(caps.getBoolean("stream"))
+                    assertFalse(caps.getBoolean("touch"))
+                    assertFalse(caps.getBoolean("text"))
+                    assertEquals("unsupported", c1.request(3, jsonOf("op" to "streamStart")).getString("error"))
+                    env.bridge.capabilities = RemoteCapabilities(stream = true, touch = true, text = true)
+
+                    assertEquals(
+                        "invalid_request",
+                        c1.request(4, jsonOf("op" to "streamStart", "maxSize" to "big")).getString("error"),
+                    )
+                    response = c1.request(
+                        10,
+                        jsonOf(
+                            "op" to "streamStart",
+                            "maxSize" to 1280,
+                            "fps" to 30,
+                            "bitrate" to 4_000_000,
+                        ),
+                    )
+                    assertTrue(response.getBoolean("ok"))
+                    var event = c1.nextStreamEvent()!!
+                    assertEquals("stream", event.getString("event"))
+                    var data = event.getJSONObject("data")
+                    assertEquals("pending", data.getString("state"))
+                    assertEquals(0, data.getInt("width"))
+                    assertEquals(0, data.getInt("height"))
+                    assertEquals("", data.getString("reason"))
+                    assertEquals(RemoteStreamRequest(1280, 30, 4_000_000), env.bridge.streamRequests.last())
+
+                    // Second client gets a clear conflict error and cannot inject input.
+                    assertEquals("busy", c2.request(11, jsonOf("op" to "streamStart")).getString("error"))
+                    assertEquals(
+                        "stream_required",
+                        c1.request(12, jsonOf("op" to "touch", "action" to "down", "x" to 0.5, "y" to 0.5))
+                            .getString("error"),
+                    )
+                    assertEquals(
+                        "forbidden",
+                        c2.request(
+                            13,
+                            jsonOf("op" to "touch", "action" to "down", "x" to 0.5, "y" to 0.5),
+                        ).getString("error"),
+                    )
+
+                    val sink = env.bridge.lastSink!!
+                    sink.onEvent(RemoteStreamEvent("started", 1280, 720, ""))
+                    event = c1.nextStreamEvent()!!
+                    data = event.getJSONObject("data")
+                    assertEquals("started", data.getString("state"))
+                    assertEquals(1280, data.getInt("width"))
+                    assertEquals(720, data.getInt("height"))
+                    assertEquals("", data.getString("reason"))
+
+                    assertTrue(c2.request(2, jsonOf("op" to "status")).getBoolean("ok"))
+                    assertTrue(c2.pushEvents.none { it.optString("event") == "stream" })
+
+                    val config = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE.toByte())
+                    sink.onFrame(1, 0L, config)
+                    val configPacket = c1.nextBinaryFrame()!!
+                    assertEquals(1, configPacket[0].toInt())
+                    assertPts(configPacket, 0L)
+                    assertArrayEquals(config, configPacket.copyOfRange(9, configPacket.size))
+
+                    val key = byteArrayOf(0, 0, 0, 1, 0x65, 0x11, 0x22)
+                    sink.onFrame(2, 0x0102030405L, key)
+                    val keyPacket = c1.nextBinaryFrame()!!
+                    assertEquals(2, keyPacket[0].toInt())
+                    assertPts(keyPacket, 0x0102030405L)
+                    assertArrayEquals(key, keyPacket.copyOfRange(9, keyPacket.size))
+
+                    val inter = byteArrayOf(0, 0, 1, 0x41, 0x01)
+                    sink.onFrame(0, 777L, inter)
+                    val interPacket = c1.nextBinaryFrame()!!
+                    assertEquals(0, interPacket[0].toInt())
+                    assertPts(interPacket, 777L)
+                    assertArrayEquals(inter, interPacket.copyOfRange(9, interPacket.size))
+                    assertNull(c2.nextBinaryFrame(300))
+
+                    assertTrue(
+                        c1.request(20, jsonOf("op" to "touch", "action" to "down", "x" to 0.25, "y" to 0.5))
+                            .getBoolean("ok"),
+                    )
+                    assertTrue(
+                        c1.request(21, jsonOf("op" to "touch", "action" to "move", "x" to 0.3, "y" to 0.6))
+                            .getBoolean("ok"),
+                    )
+                    assertTrue(
+                        c1.request(22, jsonOf("op" to "touch", "action" to "up", "x" to 0.3, "y" to 0.6))
+                            .getBoolean("ok"),
+                    )
+                    assertTrue(
+                        c1.request(
+                            23,
+                            jsonOf("op" to "scroll", "x" to 0.5, "y" to 0.5, "delta" to 1.5),
+                        ).getBoolean("ok"),
+                    )
+                    assertTrue(c1.request(24, jsonOf("op" to "text", "text" to "hello")).getBoolean("ok"))
+                    assertTrue(env.bridge.calls.contains("touch:down:0.250:0.500"))
+                    assertTrue(env.bridge.calls.contains("touch:move:0.300:0.600"))
+                    assertTrue(env.bridge.calls.contains("touch:up:0.300:0.600"))
+                    assertTrue(env.bridge.calls.contains("scroll:0.500:0.500:1.500"))
+                    assertTrue(env.bridge.calls.contains("text:hello"))
+
+                    assertEquals(
+                        "invalid_request",
+                        c1.request(25, jsonOf("op" to "touch", "action" to "down", "x" to 1.2, "y" to 0.5))
+                            .getString("error"),
+                    )
+                    assertEquals(
+                        "invalid_request",
+                        c1.request(26, jsonOf("op" to "scroll", "x" to 0.5, "y" to 0.5)).getString("error"),
+                    )
+                    assertEquals(
+                        "invalid_request",
+                        c1.request(27, jsonOf("op" to "text", "text" to "x".repeat(1001))).getString("error"),
+                    )
+                    assertEquals(
+                        "forbidden",
+                        c2.request(28, jsonOf("op" to "scroll", "x" to 0.5, "y" to 0.5, "delta" to 1.0))
+                            .getString("error"),
+                    )
+                    env.bridge.touchError = "touch_disabled"
+                    assertEquals(
+                        "touch_disabled",
+                        c1.request(29, jsonOf("op" to "touch", "action" to "up", "x" to 0.3, "y" to 0.6))
+                            .getString("error"),
+                    )
+                    env.bridge.touchError = null
+
+                    assertTrue(c1.request(30, jsonOf("op" to "streamStop")).getBoolean("ok"))
+                    event = c1.nextStreamEvent()!!
+                    data = event.getJSONObject("data")
+                    assertEquals("stopped", data.getString("state"))
+                    assertEquals(1280, data.getInt("width"))
+                    assertEquals(720, data.getInt("height"))
+                    assertEquals("client_stop", data.getString("reason"))
+                    awaitCondition { env.bridge.stopStreamReasons.contains("client_stop") }
+                    assertEquals(
+                        "stream_required",
+                        c1.request(31, jsonOf("op" to "touch", "action" to "down", "x" to 0.1, "y" to 0.1))
+                            .getString("error"),
+                    )
+
+                    // Error event releases the stream slot for the next client.
+                    assertTrue(c2.request(32, jsonOf("op" to "streamStart")).getBoolean("ok"))
+                    c2.nextStreamEvent()!!
+                    env.bridge.lastSink!!.onEvent(RemoteStreamEvent("error", 0, 0, "consent_denied"))
+                    event = c2.nextStreamEvent()!!
+                    data = event.getJSONObject("data")
+                    assertEquals("error", data.getString("state"))
+                    assertEquals("consent_denied", data.getString("reason"))
+                    assertTrue(c2.request(33, jsonOf("op" to "streamStart")).getBoolean("ok"))
+                    c2.nextStreamEvent()!!
+                }
+            }
+        } finally {
+            env.close()
+        }
+    }
+
+    @Test
+    fun streamStopsOnDisconnectRevokeAndServerStop() {
+        val env = TestEnvironment(RemoteLimits(requestBurst = 1000, requestPerSecond = 1000.0))
+        try {
+            val first = TestClient(env.identity.fingerprintHex, "127.0.0.1", env.port)
+            first.sendText(jsonOf("op" to "pair", "id" to 1, "name" to "Disconnect Client").toString())
+            val pending = awaitPending(env.server)
+            assertTrue(env.server.approvePair(pending.id))
+            assertTrue(first.awaitResponse(1).getBoolean("ok"))
+            assertTrue(first.request(2, jsonOf("op" to "streamStart")).getBoolean("ok"))
+            first.nextStreamEvent()!!
+            env.bridge.lastSink!!.onEvent(RemoteStreamEvent("started", 960, 540, ""))
+            first.nextStreamEvent()!!
+            first.close()
+            awaitCondition { env.bridge.stopStreamReasons.contains("disconnected") }
+
+            TestClient(env.identity.fingerprintHex, "127.0.0.1", env.port).use { second ->
+                second.sendText(jsonOf("op" to "pair", "id" to 1, "name" to "Revoke Client").toString())
+                val p2 = awaitPending(env.server)
+                assertTrue(env.server.approvePair(p2.id))
+                assertTrue(second.awaitResponse(1).getBoolean("ok"))
+                assertTrue(second.request(2, jsonOf("op" to "streamStart")).getBoolean("ok"))
+                second.nextStreamEvent()!!
+                env.bridge.lastSink!!.onEvent(RemoteStreamEvent("started", 960, 540, ""))
+                second.nextStreamEvent()!!
+                val deviceId = env.server.devices.value.first { it.name == "Revoke Client" }.id
+                assertTrue(env.server.revokeDevice(deviceId))
+                awaitCondition { env.bridge.stopStreamReasons.contains("revoked") }
+            }
+
+            val third = TestClient(env.identity.fingerprintHex, "127.0.0.1", env.port)
+            third.sendText(jsonOf("op" to "pair", "id" to 1, "name" to "Server Stop Client").toString())
+            val p3 = awaitPending(env.server)
+            assertTrue(env.server.approvePair(p3.id))
+            assertTrue(third.awaitResponse(1).getBoolean("ok"))
+            assertTrue(third.request(2, jsonOf("op" to "streamStart")).getBoolean("ok"))
+            third.nextStreamEvent()!!
+            env.bridge.lastSink!!.onEvent(RemoteStreamEvent("started", 960, 540, ""))
+            third.nextStreamEvent()!!
+            env.server.stop()
+            awaitCondition { env.bridge.stopStreamReasons.contains("server_stopped") }
+            third.close()
+        } finally {
+            env.close()
+        }
+    }
 
     @Test
     fun tlsPinIsEnforcedAndProtocolFlowWorksEndToEnd() {

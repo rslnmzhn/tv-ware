@@ -17,6 +17,7 @@ data class RemoteDevice(
 
 private data class StoreState(
     val enabled: Boolean = true,
+    val touchEnabled: Boolean = false,
     val devices: List<RemoteDevice> = emptyList(),
 )
 
@@ -37,6 +38,13 @@ class RemoteDeviceStore(
     fun setEnabled(enabled: Boolean) = synchronized(lock) {
         val state = read()
         write(state.copy(enabled = enabled))
+    }
+
+    fun isTouchEnabled(): Boolean = synchronized(lock) { read().touchEnabled }
+
+    fun setTouchEnabled(enabled: Boolean) = synchronized(lock) {
+        val state = read()
+        write(state.copy(touchEnabled = enabled))
     }
 
     fun devices(): List<RemoteDevice> = synchronized(lock) { read().devices }
@@ -131,6 +139,7 @@ class RemoteDeviceStore(
             }
             StoreState(
                 enabled = root.optBoolean("enabled", true),
+                touchEnabled = root.optBoolean("touchEnabled", false),
                 devices = list,
             )
         }.getOrDefault(StoreState())
@@ -140,6 +149,7 @@ class RemoteDeviceStore(
         file.parentFile?.mkdirs()
         val root = JSONObject()
             .put("enabled", state.enabled)
+            .put("touchEnabled", state.touchEnabled)
             .put("devices", JSONArray().apply {
                 state.devices.forEach { device ->
                     put(

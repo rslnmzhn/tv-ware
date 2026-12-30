@@ -4,5 +4,6 @@
     <string name="media_listener_label">TV Launcher LRCLIB Медиа</string>
     <string name="dream_service_label">TV Launcher LRCLIB Заставка</string>
     <string name="sleep_accessibility_label">TV Launcher LRCLIB: Таймер сна</string>
+    <string name="remote_ime_label">TV Launcher Remote Input</string>
     <string name="sleep_accessibility_description">Таймер сна (Home/сон) и яркость: короткое MUTE — один обычный mute, удержание ~1с открывает ползунок яркости (←/→, OK/Back), или кнопка «Ползунок» в настройках. VOL всегда штатный. Не читает содержимое окон и не собирает данные.</string>
 </resources>

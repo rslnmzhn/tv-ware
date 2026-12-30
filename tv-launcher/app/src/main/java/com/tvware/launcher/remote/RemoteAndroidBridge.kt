@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
@@ -23,7 +24,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-class RemoteAndroidBridge(private val app: LauncherApp) : RemoteBridge {
+class RemoteAndroidBridge(
+    private val app: LauncherApp,
+    private val store: RemoteDeviceStore,
+) : RemoteBridge {
     private val context: Context = app.applicationContext
     private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
 
@@ -225,6 +229,51 @@ class RemoteAndroidBridge(private val app: LauncherApp) : RemoteBridge {
     override suspend fun setLyricsEnabled(enabled: Boolean): String? {
         app.preferences.setLyricsEnabled(enabled)
         return null
+    }
+
+    override suspend fun capabilities(): RemoteCapabilities {
+        val touchEnabled = store.isTouchEnabled()
+        val service = SleepTimerAccessibilityService.instance
+        val touch = touchEnabled && service?.hasRemoteGestureCapability() == true
+        val text = touchEnabled && RemoteTextViewService.isReady()
+        val stream = context.getSystemService(MediaProjectionManager::class.java) != null
+        return RemoteCapabilities(stream = stream, touch = touch, text = text)
+    }
+
+    override suspend fun startStream(request: RemoteStreamRequest, sink: RemoteStreamSink): String? =
+        ScreenStreamCoordinator.start(context, request, sink)
+
+    override suspend fun stopStream(reason: String) {
+        withContext(Dispatchers.Main.immediate) {
+            SleepTimerAccessibilityService.instance?.cancelRemoteTouch()
+            ScreenStreamCoordinator.stop(context, reason)
+        }
+    }
+
+    override suspend fun touch(action: String, x: Float, y: Float): String? {
+        if (!store.isTouchEnabled()) return "touch_disabled"
+        val service = SleepTimerAccessibilityService.instance ?: return "accessibility_unavailable"
+        if (!service.hasRemoteGestureCapability()) return "unsupported"
+        return withContext(Dispatchers.Main.immediate) {
+            service.performRemoteTouch(action, x, y)
+        }
+    }
+
+    override suspend fun scroll(x: Float, y: Float, delta: Float): String? {
+        if (!store.isTouchEnabled()) return "touch_disabled"
+        val service = SleepTimerAccessibilityService.instance ?: return "accessibility_unavailable"
+        if (!service.hasRemoteGestureCapability()) return "unsupported"
+        return withContext(Dispatchers.Main.immediate) {
+            service.performRemoteScroll(x, y, delta)
+        }
+    }
+
+    override suspend fun text(text: String): String? {
+        if (!store.isTouchEnabled()) return "touch_disabled"
+        return withContext(Dispatchers.Main.immediate) {
+            if (!RemoteTextViewService.isReady()) "unsupported"
+            else if (RemoteTextViewService.commitText(text)) null else "unsupported"
+        }
     }
 
     private fun drawableToBitmap(drawable: Drawable, maxWidth: Int, maxHeight: Int): Bitmap {

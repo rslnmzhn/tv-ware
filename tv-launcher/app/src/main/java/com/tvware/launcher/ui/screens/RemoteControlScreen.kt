@@ -1,6 +1,11 @@
 package com.tvware.launcher.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,9 +42,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import com.tvware.launcher.LauncherApp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.tvware.launcher.remote.RemoteUiState
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.theme.LauncherColors
@@ -50,11 +58,18 @@ fun RemoteControlScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val app = LocalContext.current.applicationContext as LauncherApp
+    val context = LocalContext.current
+    val app = context.applicationContext as LauncherApp
     val controller = app.remoteController
     val remote by controller.state.collectAsStateWithLifecycle()
     var pairingOpen by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
+    var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsGranted = granted
+    }
 
     BackHandler {
         if (pairingOpen) pairingOpen = false else onBack()
@@ -62,6 +77,12 @@ fun RemoteControlScreen(
     LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { backFocus.requestFocus() }
+    }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            controller.refresh()
+            delay(1_000L)
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -132,6 +153,50 @@ fun RemoteControlScreen(
                     text = "mDNS: _tvware._tcp.local. • ${remote.mdnsServiceName}",
                     style = TextStyle(fontSize = 14.sp, color = LauncherColors.TextMuted),
                 )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Касания и ввод с пульта:",
+                        style = TextStyle(fontSize = 15.sp, color = LauncherColors.TextPrimary),
+                    )
+                    ActionChip(
+                        label = if (remote.touchEnabled) "Разрешены" else "Выключены",
+                        onClick = { controller.setTouchEnabled(!remote.touchEnabled) },
+                        active = remote.touchEnabled,
+                    )
+                }
+                Text(
+                    text = "Явное разрешение ТВ на тапы, удержания, свайпы и текст. Работает только во время активной трансляции этого подключения.",
+                    style = TextStyle(fontSize = 13.sp, color = LauncherColors.TextSecondary),
+                )
+                Text(
+                    text = "Служба жестов: ${if (remote.touchServiceReady) "доступна" else "недоступна"} · Удалённый ввод (IME): ${if (remote.textInputReady) "активен" else "не выбран"}",
+                    style = TextStyle(fontSize = 13.sp, color = LauncherColors.TextMuted),
+                )
+                if (!notificationsGranted) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActionChip(
+                            label = "Разрешить уведомления",
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    notificationsGranted = true
+                                }
+                            },
+                        )
+                        Text(
+                            text = "для видимой кнопки «Остановить» трансляцию",
+                            style = TextStyle(fontSize = 13.sp, color = LauncherColors.TextMuted),
+                        )
+                    }
+                }
 
                 Text(
                     text = "Код сертификата для сверки на клиенте (первые 12 hex SHA-256):",
@@ -218,6 +283,14 @@ fun RemoteControlScreen(
             )
         }
     }
+}
+
+private fun hasNotificationPermission(context: android.content.Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
 }
 
 @Composable

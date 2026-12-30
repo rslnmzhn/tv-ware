@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.tvware.launcher.LauncherApp
+import com.tvware.launcher.sleep.SleepTimerAccessibilityService
 import com.tvware.launcher.web.findLanIpv4Address
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,9 @@ data class RemoteUiState(
     val mdnsServiceName: String = "",
     val devices: List<RemoteDevice> = emptyList(),
     val pendingPairs: List<RemotePairRequest> = emptyList(),
+    val touchEnabled: Boolean = false,
+    val touchServiceReady: Boolean = false,
+    val textInputReady: Boolean = false,
 )
 
 interface MdnsAdvertiser {
@@ -93,7 +97,7 @@ class RemoteController(
     private val identityDir = File(app.filesDir, "remote_server")
     private val identity = RemoteTlsIdentity.loadOrCreate(identityDir)
     private val store = RemoteDeviceStore(File(identityDir, "devices.json"))
-    private val bridge: RemoteBridge = RemoteAndroidBridge(app)
+    private val bridge: RemoteBridge = RemoteAndroidBridge(app, store)
     private val lock = Any()
     private var server: RemoteServer? = null
     private var boundPort: Int = RemoteServer.DEFAULT_PORT
@@ -130,6 +134,18 @@ class RemoteController(
             store.revoke(id)
             publish()
         }
+    }
+
+    fun setTouchEnabled(enabled: Boolean) {
+        store.setTouchEnabled(enabled)
+        if (!enabled) {
+            SleepTimerAccessibilityService.instance?.cancelRemoteTouch()
+        }
+        publish()
+    }
+
+    fun refresh() {
+        publish()
     }
 
     private fun start() {
@@ -194,6 +210,9 @@ class RemoteController(
             mdnsServiceName = serviceName(),
             devices = current?.devices?.value ?: store.devices(),
             pendingPairs = current?.pendingPairRequests?.value ?: emptyList(),
+            touchEnabled = store.isTouchEnabled(),
+            touchServiceReady = SleepTimerAccessibilityService.instance?.hasRemoteGestureCapability() == true,
+            textInputReady = RemoteTextViewService.isReady(),
         )
     }
 

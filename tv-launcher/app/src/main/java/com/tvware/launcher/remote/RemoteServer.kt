@@ -3,6 +3,7 @@ package com.tvware.launcher.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -12,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -147,9 +150,41 @@ private class Session(
     @Volatile
     var deviceId: String? = null
 
+    @Volatile
+    var revokeClosing: Boolean = false
+
     var authFailures: Int = 0
     var closeAfterResponse: Boolean = false
     var upload: Upload? = null
+    val postResponseActions = ArrayList<() -> Unit>()
+}
+
+private const val STREAM_QUEUE_CAPACITY = 32
+
+private class ActiveStream(
+    val session: Session,
+    val queue: ArrayBlockingQueue<ByteArray> = ArrayBlockingQueue(STREAM_QUEUE_CAPACITY),
+) {
+    @Volatile
+    var active: Boolean = true
+
+    @Volatile
+    var state: String = "pending"
+
+    @Volatile
+    var width: Int = 0
+
+    @Volatile
+    var height: Int = 0
+
+    @Volatile
+    var lastConfig: ByteArray? = null
+
+    @Volatile
+    var sentConfig: ByteArray? = null
+
+    @Volatile
+    var senderJob: Job? = null
 }
 
 class RemoteServer(
@@ -170,6 +205,7 @@ class RemoteServer(
     private val activeConnections = AtomicInteger(0)
     private val openSockets = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
     private val sessions = Collections.newSetFromMap(ConcurrentHashMap<Session, Boolean>())
+    private var activeStream: ActiveStream? = null
     private val pendingPairs = LinkedHashMap<String, PendingPair>()
     private val pairLimiter = SlidingWindowCounter(limits.pairMaxPerIp, limits.pairWindowMs, clock)
     private val authFailureLimiter =
@@ -211,6 +247,7 @@ class RemoteServer(
 
     fun stop() {
         val pending: List<PendingPair>
+        val streamToStop: ActiveStream?
         synchronized(lock) {
             running = false
             val socket = serverSocket
@@ -221,6 +258,10 @@ class RemoteServer(
             pendingPairs.clear()
             val sockets = openSockets.toList()
             val activeSessions = sessions.toList()
+            streamToStop = activeStream
+            activeStream = null
+            streamToStop?.active = false
+            streamToStop?.senderJob?.cancel()
             job?.cancel()
             runCatching { socket?.close() }
             activeSessions.forEach { session ->
@@ -229,6 +270,11 @@ class RemoteServer(
             }
             sockets.forEach { runCatching { it.close() } }
             _pendingPairRequests.value = emptyList()
+        }
+        if (streamToStop != null) {
+            scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                runCatching { bridge.stopStream("server_stopped") }
+            }
         }
         pending.forEach { it.deferred.complete(PairOutcome.Rejected("unavailable")) }
         onStateChanged()
@@ -258,14 +304,20 @@ class RemoteServer(
     fun revokeDevice(deviceId: String): Boolean {
         val removed = store.revoke(deviceId)
         if (!removed) return false
-        sessions.filter { it.deviceId == deviceId }.forEach { closeSession(it) }
+        sessions.filter { it.deviceId == deviceId }.forEach { session ->
+            session.revokeClosing = true
+            closeSession(session)
+        }
         refreshState()
         return true
     }
 
     fun revokeAllDevices() {
         store.revokeAll()
-        sessions.forEach { closeSession(it) }
+        sessions.forEach { session ->
+            session.revokeClosing = true
+            closeSession(session)
+        }
         refreshState()
     }
 
@@ -338,6 +390,7 @@ class RemoteServer(
             // Connection dropped or TLS/protocol rejected; socket is closed in finally.
         } finally {
             session?.let {
+                stopActiveStreamFor(it, if (it.revokeClosing) "revoked" else "disconnected")
                 cleanupUpload(it)
                 sessions.remove(it)
             }
@@ -357,6 +410,11 @@ class RemoteServer(
                 WsMessage.TEXT -> {
                     val response = handleTextMessage(session, String(message.payload, StandardCharsets.UTF_8))
                     session.ws.sendText(response.toString())
+                    if (session.postResponseActions.isNotEmpty()) {
+                        val actions = session.postResponseActions.toList()
+                        session.postResponseActions.clear()
+                        actions.forEach { action -> runCatching { action() } }
+                    }
                     if (session.closeAfterResponse) {
                         runCatching { session.ws.sendClose(1008) }
                         return
@@ -458,7 +516,261 @@ class RemoteServer(
                 val value = booleanField(request, "value") ?: return errorResponse(id, "invalid_request")
                 return commandResponse(id, bridge.setLyricsEnabled(value))
             }
+            "capabilities" -> {
+                return okResponse(id, bridge.capabilities().toJson())
+            }
+            "streamStart" -> return handleStreamStart(session, id, request)
+            "streamStop" -> return handleStreamStop(session, id)
+            "touch" -> return handleTouch(session, id, request)
+            "scroll" -> return handleScroll(session, id, request)
+            "text" -> return handleTextInput(session, id, request)
             else -> return errorResponse(id, "unknown_op")
+        }
+    }
+
+    private suspend fun handleStreamStart(session: Session, id: Any, request: JSONObject): JSONObject {
+        val maxSize = optionalIntField(request, "maxSize") ?: if (request.has("maxSize") && !request.isNull("maxSize")) {
+            return errorResponse(id, "invalid_request")
+        } else {
+            RemoteStreamProfiles.DEFAULT_MAX_SIZE
+        }
+        val fps = optionalIntField(request, "fps") ?: if (request.has("fps") && !request.isNull("fps")) {
+            return errorResponse(id, "invalid_request")
+        } else {
+            RemoteStreamProfiles.DEFAULT_FPS
+        }
+        val bitrate = optionalIntField(request, "bitrate") ?: if (request.has("bitrate") && !request.isNull("bitrate")) {
+            return errorResponse(id, "invalid_request")
+        } else {
+            RemoteStreamProfiles.DEFAULT_BITRATE
+        }
+        if (maxSize <= 0 || fps <= 0 || bitrate <= 0) return errorResponse(id, "invalid_request")
+        val caps = try {
+            bridge.capabilities()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return errorResponse(id, "failed")
+        }
+        if (!caps.stream) return errorResponse(id, "unsupported")
+        val negotiated = RemoteStreamProfiles.negotiate(maxSize, fps, bitrate)
+        val stream = synchronized(lock) {
+            if (activeStream != null) return errorResponse(id, "busy")
+            ActiveStream(session).also { activeStream = it }
+        }
+        val sink = SessionStreamSink(stream)
+        stream.senderJob = scope.launch(Dispatchers.IO) { streamSenderLoop(stream) }
+        val startError = try {
+            bridge.startStream(negotiated.toRequest(), sink)
+        } catch (e: CancellationException) {
+            synchronized(lock) { if (activeStream === stream) activeStream = null }
+            stream.active = false
+            stream.senderJob?.cancel()
+            throw e
+        } catch (_: Throwable) {
+            "failed"
+        }
+        if (startError != null) {
+            synchronized(lock) { if (activeStream === stream) activeStream = null }
+            stream.active = false
+            stream.senderJob?.cancel()
+            return errorResponse(id, startError)
+        }
+        session.postResponseActions.add {
+            if (stream.active) {
+                sendStreamEvent(session, RemoteStreamEvent("pending", 0, 0, ""))
+            }
+        }
+        return okResponse(id, JSONObject())
+    }
+
+    private fun handleStreamStop(session: Session, id: Any): JSONObject {
+        val stream = synchronized(lock) {
+            val current = activeStream ?: return errorResponse(id, "no_stream")
+            if (current.session !== session) return errorResponse(id, "forbidden")
+            activeStream = null
+            current.active = false
+            current
+        }
+        stream.senderJob?.cancel()
+        val event = RemoteStreamEvent("stopped", stream.width, stream.height, "client_stop")
+        session.postResponseActions.add {
+            sendStreamEvent(session, event)
+            scope.launch(Dispatchers.IO) {
+                runCatching { bridge.stopStream("client_stop") }
+            }
+        }
+        return okResponse(id, JSONObject())
+    }
+
+    private suspend fun handleTouch(session: Session, id: Any, request: JSONObject): JSONObject {
+        val stream = synchronized(lock) { activeStream }
+        if (stream == null) return errorResponse(id, "stream_required")
+        if (stream.session !== session) return errorResponse(id, "forbidden")
+        if (stream.state != "started") return errorResponse(id, "stream_required")
+        val action = stringField(request, "action") ?: return errorResponse(id, "invalid_request")
+        if (action !in TOUCH_ACTIONS) return errorResponse(id, "invalid_request")
+        val x: Float
+        val y: Float
+        if (action == "cancel") {
+            x = optionalDoubleField(request, "x")?.toFloat() ?: 0f
+            y = optionalDoubleField(request, "y")?.toFloat() ?: 0f
+        } else {
+            val rawX = optionalDoubleField(request, "x") ?: return errorResponse(id, "invalid_request")
+            val rawY = optionalDoubleField(request, "y") ?: return errorResponse(id, "invalid_request")
+            if (!rawX.isFinite() || !rawY.isFinite()) return errorResponse(id, "invalid_request")
+            if (rawX < 0.0 || rawX > 1.0 || rawY < 0.0 || rawY > 1.0) {
+                return errorResponse(id, "invalid_request")
+            }
+            x = rawX.toFloat()
+            y = rawY.toFloat()
+        }
+        return commandResponse(id, bridge.touch(action, x, y))
+    }
+
+    private suspend fun handleScroll(session: Session, id: Any, request: JSONObject): JSONObject {
+        val stream = synchronized(lock) { activeStream }
+        if (stream == null) return errorResponse(id, "stream_required")
+        if (stream.session !== session) return errorResponse(id, "forbidden")
+        if (stream.state != "started") return errorResponse(id, "stream_required")
+        val rawX = optionalDoubleField(request, "x") ?: return errorResponse(id, "invalid_request")
+        val rawY = optionalDoubleField(request, "y") ?: return errorResponse(id, "invalid_request")
+        val delta = optionalDoubleField(request, "delta") ?: return errorResponse(id, "invalid_request")
+        if (!rawX.isFinite() || !rawY.isFinite() || !delta.isFinite()) {
+            return errorResponse(id, "invalid_request")
+        }
+        if (rawX < 0.0 || rawX > 1.0 || rawY < 0.0 || rawY > 1.0 || delta < -100.0 || delta > 100.0) {
+            return errorResponse(id, "invalid_request")
+        }
+        return commandResponse(id, bridge.scroll(rawX.toFloat(), rawY.toFloat(), delta.toFloat()))
+    }
+
+    private suspend fun handleTextInput(session: Session, id: Any, request: JSONObject): JSONObject {
+        val stream = synchronized(lock) { activeStream }
+        if (stream == null) return errorResponse(id, "stream_required")
+        if (stream.session !== session) return errorResponse(id, "forbidden")
+        if (stream.state != "started") return errorResponse(id, "stream_required")
+        val text = stringField(request, "text") ?: return errorResponse(id, "invalid_request")
+        if (text.length > MAX_TEXT_INPUT_CHARS) return errorResponse(id, "invalid_request")
+        if (text.isEmpty()) return okResponse(id, JSONObject())
+        return commandResponse(id, bridge.text(text))
+    }
+
+    private inner class SessionStreamSink(private val stream: ActiveStream) : RemoteStreamSink {
+        override fun onEvent(event: RemoteStreamEvent) {
+            onStreamSinkEvent(stream, event)
+        }
+
+        override fun onFrame(flags: Int, ptsUs: Long, data: ByteArray) {
+            onStreamSinkFrame(stream, flags, ptsUs, data)
+        }
+    }
+
+    private fun onStreamSinkEvent(stream: ActiveStream, event: RemoteStreamEvent) {
+        if (!stream.active) return
+        val state = when (event.state) {
+            "pending", "started", "stopped", "error" -> event.state
+            else -> "error"
+        }
+        var width = if (event.width > 0) event.width else stream.width
+        var height = if (event.height > 0) event.height else stream.height
+        val terminal = state == "stopped" || state == "error"
+        val accepted = synchronized(lock) {
+            if (activeStream !== stream || !stream.active) return
+            stream.state = state
+            stream.width = width
+            stream.height = height
+            if (terminal) {
+                activeStream = null
+                stream.active = false
+            }
+            true
+        }
+        if (!accepted) return
+        if (terminal) {
+            stream.senderJob?.cancel()
+            if (state == "stopped" || state == "error") {
+                // The service/capture side has already released its resources.
+            }
+        }
+        val safeEvent = RemoteStreamEvent(
+            state = state,
+            width = if (width < 0) 0 else width,
+            height = if (height < 0) 0 else height,
+            reason = event.reason.take(160),
+        )
+        sendStreamEvent(stream.session, safeEvent)
+    }
+
+    private fun onStreamSinkFrame(stream: ActiveStream, flagsIn: Int, ptsUs: Long, data: ByteArray) {
+        if (!stream.active || data.isEmpty()) return
+        if (synchronized(lock) { activeStream !== stream || !stream.active }) return
+        val flags = flagsIn and 3
+        val packet = ByteArray(9 + data.size)
+        packet[0] = flags.toByte()
+        val pts = ptsUs.coerceAtLeast(0L)
+        for (i in 0 until 8) {
+            packet[1 + i] = ((pts ushr (56 - i * 8)) and 0xFF).toByte()
+        }
+        System.arraycopy(data, 0, packet, 9, data.size)
+        if ((flags and H264Packetizer.FLAG_CONFIG) != 0) {
+            stream.lastConfig = packet
+            if (!stream.queue.offer(packet)) {
+                stream.queue.clear()
+                stream.queue.offer(packet)
+            }
+        } else if ((flags and H264Packetizer.FLAG_KEYFRAME) != 0) {
+            // Keep the path to the next keyframe short: drop stale prediction frames.
+            stream.queue.clear()
+            val config = stream.lastConfig
+            if (config != null && config !== stream.sentConfig) {
+                stream.queue.offer(config)
+            }
+            stream.queue.offer(packet)
+        } else {
+            // Bounded queue: never block the encoder; drop a frame if the client is slow.
+            stream.queue.offer(packet)
+        }
+    }
+
+    private suspend fun streamSenderLoop(stream: ActiveStream) {
+        while (currentCoroutineContext().isActive && stream.active) {
+            val packet = stream.queue.poll(250L, TimeUnit.MILLISECONDS) ?: continue
+            if (!stream.active) return
+            try {
+                stream.session.ws.sendBinary(packet)
+                if (packet.isNotEmpty() && (packet[0].toInt() and H264Packetizer.FLAG_CONFIG) != 0) {
+                    stream.sentConfig = packet
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return
+            }
+        }
+    }
+
+    private fun sendStreamEvent(session: Session, event: RemoteStreamEvent) {
+        val json = JSONObject()
+            .put("event", "stream")
+            .put("data", event.toJson())
+        runCatching { session.ws.sendText(json.toString()) }
+    }
+
+    private fun stopActiveStreamFor(session: Session, reason: String) {
+        val stream = synchronized(lock) {
+            val current = activeStream
+            if (current != null && current.session === session) {
+                activeStream = null
+                current.active = false
+                current
+            } else {
+                null
+            }
+        } ?: return
+        stream.senderJob?.cancel()
+        scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            runCatching { bridge.stopStream(reason) }
         }
     }
 
@@ -692,6 +1004,12 @@ class RemoteServer(
         else -> null
     }
 
+    private fun optionalIntField(obj: JSONObject, key: String): Int? =
+        if (!obj.has(key) || obj.isNull(key)) null else intField(obj, key)
+
+    private fun optionalDoubleField(obj: JSONObject, key: String): Double? =
+        (obj.opt(key) as? Number)?.toDouble()
+
     companion object {
         const val DEFAULT_PORT = 8767
         const val ENDPOINT_PATH = "/v1"
@@ -700,8 +1018,10 @@ class RemoteServer(
         private const val FIRST_PUSH_DELAY_MS = 100L
         private const val PUSH_INTERVAL_MS = 1_000L
         private const val STATUS_HEARTBEAT_MS = 30_000L
+        private const val MAX_TEXT_INPUT_CHARS = 1000
         private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
         private val MEDIA_ACTIONS = setOf("play", "pause", "next", "previous", "seek")
+        private val TOUCH_ACTIONS = setOf("down", "move", "up", "cancel")
         private val IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
         private val VIDEO_MIMES = setOf("video/mp4", "video/webm")
     }

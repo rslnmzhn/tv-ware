@@ -1,13 +1,17 @@
 package com.tvware.launcher.sleep
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -21,6 +25,7 @@ import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
 import java.io.FileDescriptor
 import java.io.PrintWriter
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -43,6 +48,21 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     private var lastIndicatorText: String? = null
     private var sliderView: BrightnessSliderView? = null
 
+    private data class RemoteTouchStroke(
+        val startX: Float,
+        val startY: Float,
+        val startTimeMs: Long,
+        val points: MutableList<Pair<Float, Float>>,
+    )
+
+    private var remoteTouch: RemoteTouchStroke? = null
+    @Volatile
+    private var remoteGestureCount: Int = 0
+    @Volatile
+    private var remoteGestureFailures: Int = 0
+    @Volatile
+    private var remoteLastGestureResult: String = "none"
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -60,9 +80,15 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         val controller = (applicationContext as? LauncherApp)?.brightnessMute
         if (controller == null) {
             writer.println("brightness_mute: controller=unavailable")
-            return
+        } else {
+            controller.dumpDiagnostics(writer)
         }
-        controller.dumpDiagnostics(writer)
+        writer.println("remote_control:")
+        writer.println("  gesture_capability=${hasRemoteGestureCapability()}")
+        writer.println("  touch_active=${remoteTouch != null}")
+        writer.println("  gestures_dispatched=$remoteGestureCount")
+        writer.println("  gesture_failures=$remoteGestureFailures")
+        writer.println("  last_gesture=$remoteLastGestureResult")
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -80,6 +106,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     private fun detach() {
+        cancelRemoteTouch()
         hideWarningOverlayInternal()
         removeBrightnessOverlaysNow()
         if (instance === this) instance = null
@@ -93,6 +120,165 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     fun performLockScreenAction(): Boolean = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
 
     fun performRemoteGlobalAction(action: Int): Boolean = runCatching { performGlobalAction(action) }.getOrDefault(false)
+
+    fun hasRemoteGestureCapability(): Boolean = runCatching {
+        val capabilities = serviceInfo?.capabilities ?: return false
+        (capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_PERFORM_GESTURES) != 0
+    }.getOrDefault(false)
+
+    fun cancelRemoteTouch() {
+        remoteTouch = null
+        remoteLastGestureResult = "cancelled"
+    }
+
+    /**
+     * Normalized touch sequence (0..1) mapped to one dispatchGesture on up: short press = tap,
+     * stationary long hold = long press, movement = swipe/drag. Coordinates are display pixels.
+     */
+    fun performRemoteTouch(action: String, normalizedX: Float, normalizedY: Float): String? {
+        if (!hasRemoteGestureCapability()) return "unsupported"
+        val (width, height) = remoteDisplaySize()
+        if (width <= 0 || height <= 0) return "unsupported"
+        val x = normalizedX.coerceIn(0f, 1f) * width
+        val y = normalizedY.coerceIn(0f, 1f) * height
+        val now = SystemClock.uptimeMillis()
+        return when (action) {
+            "down" -> {
+                remoteTouch = RemoteTouchStroke(
+                    startX = x,
+                    startY = y,
+                    startTimeMs = now,
+                    points = mutableListOf(x to y),
+                )
+                remoteLastGestureResult = "down"
+                null
+            }
+            "move" -> {
+                val stroke = remoteTouch ?: return "invalid_request"
+                val last = stroke.points.last()
+                if (abs(x - last.first) + abs(y - last.second) >= MOVE_MIN_STEP_PX ||
+                    stroke.points.size == 1
+                ) {
+                    if (stroke.points.size >= MAX_TOUCH_POINTS) {
+                        stroke.points[stroke.points.lastIndex] = x to y
+                    } else {
+                        stroke.points.add(x to y)
+                    }
+                }
+                null
+            }
+            "up" -> {
+                val stroke = remoteTouch ?: return "invalid_request"
+                remoteTouch = null
+                val last = stroke.points.last()
+                if (abs(x - last.first) + abs(y - last.second) >= MOVE_MIN_STEP_PX) {
+                    if (stroke.points.size >= MAX_TOUCH_POINTS) {
+                        stroke.points[stroke.points.lastIndex] = x to y
+                    } else {
+                        stroke.points.add(x to y)
+                    }
+                }
+                dispatchTouchStroke(stroke, now)
+            }
+            "cancel" -> {
+                cancelRemoteTouch()
+                null
+            }
+            else -> "invalid_request"
+        }
+    }
+
+    private fun dispatchTouchStroke(stroke: RemoteTouchStroke, nowMs: Long): String? {
+        val moved = stroke.points.any {
+            abs(it.first - stroke.startX) > MOVE_SLOP_PX || abs(it.second - stroke.startY) > MOVE_SLOP_PX
+        }
+        val path = Path()
+        val elapsed = (nowMs - stroke.startTimeMs).coerceAtLeast(0L)
+        val durationMs: Long
+        if (!moved) {
+            path.moveTo(stroke.startX, stroke.startY)
+            durationMs = if (elapsed >= LONG_PRESS_MS) {
+                elapsed.coerceIn(LONG_PRESS_MS, MAX_GESTURE_MS)
+            } else {
+                TAP_DURATION_MS
+            }
+        } else {
+            stroke.points.forEachIndexed { index, point ->
+                if (index == 0) path.moveTo(point.first, point.second) else path.lineTo(point.first, point.second)
+            }
+            durationMs = elapsed.coerceIn(MIN_SWIPE_MS, MAX_GESTURE_MS)
+        }
+        return dispatchRemotePath(path, durationMs)
+    }
+
+    /** Positive delta scrolls content down (finger swipes up); 1 unit = 18% of screen height. */
+    fun performRemoteScroll(normalizedX: Float, normalizedY: Float, delta: Float): String? {
+        if (!hasRemoteGestureCapability()) return "unsupported"
+        if (!delta.isFinite()) return "invalid_request"
+        if (delta == 0f) return null
+        val (width, height) = remoteDisplaySize()
+        if (width <= 0 || height <= 0) return "unsupported"
+        val x = normalizedX.coerceIn(0f, 1f) * width
+        val y = normalizedY.coerceIn(0f, 1f) * height
+        val distance = (abs(delta) * height * SCROLL_UNIT_SCREEN_FRACTION)
+            .coerceIn(2f, height * MAX_SCROLL_FRACTION)
+        val half = distance / 2f
+        var startY = if (delta > 0f) y + half else y - half
+        var endY = if (delta > 0f) y - half else y + half
+        var shift = 0f
+        if (startY < 0f) shift = -startY
+        if (startY > height) shift = height - startY
+        if (endY > height) shift -= endY - height
+        if (endY < 0f) shift += -endY
+        startY = (startY + shift).coerceIn(0f, height.toFloat())
+        endY = (endY + shift).coerceIn(0f, height.toFloat())
+        val path = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, endY)
+        }
+        val durationMs = (180f + 120f * abs(delta)).roundToInt().toLong().coerceIn(100L, 1000L)
+        return dispatchRemotePath(path, durationMs)
+    }
+
+    private fun dispatchRemotePath(path: Path, durationMs: Long): String? {
+        if (!hasRemoteGestureCapability()) return "unsupported"
+        val stroke = GestureDescription.StrokeDescription(
+            path,
+            0L,
+            durationMs.coerceIn(1L, MAX_GESTURE_MS),
+        )
+        val description = GestureDescription.Builder().addStroke(stroke).build()
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                remoteGestureCount++
+                remoteLastGestureResult = "completed"
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                remoteGestureFailures++
+                remoteLastGestureResult = "cancelled_by_system"
+            }
+        }
+        val accepted = runCatching { dispatchGesture(description, callback, null) }.getOrDefault(false)
+        if (!accepted) {
+            remoteGestureFailures++
+            remoteLastGestureResult = "dispatch_failed"
+            return "unsupported"
+        }
+        remoteLastGestureResult = "dispatched"
+        return null
+    }
+
+    private fun remoteDisplaySize(): Pair<Int, Int> {
+        val bounds = runCatching {
+            getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+        }.getOrNull()
+        if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            return bounds.width() to bounds.height()
+        }
+        val metrics = resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
 
     fun showWarningOverlay(remainingMs: Long) {
         val text = formatSleepWarning(remainingMs)
@@ -316,5 +502,15 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         fun hideBrightnessOverlay() {
             instance?.removeBrightnessOverlaysInternal()
         }
+
+        private const val LONG_PRESS_MS = 500L
+        private const val TAP_DURATION_MS = 50L
+        private const val MIN_SWIPE_MS = 16L
+        private const val MAX_GESTURE_MS = 10_000L
+        private const val MOVE_SLOP_PX = 12f
+        private const val MOVE_MIN_STEP_PX = 2f
+        private const val MAX_TOUCH_POINTS = 64
+        private const val SCROLL_UNIT_SCREEN_FRACTION = 0.18f
+        private const val MAX_SCROLL_FRACTION = 0.8f
     }
 }
