@@ -19,17 +19,17 @@ import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
-import com.tvware.launcher.data.isBrightnessGestureKeyCode
+import com.tvware.launcher.data.isBrightnessRockerKeyCode
 import kotlin.math.roundToInt
 
 /**
  * User-enabled automation service. It never retrieves window content, never registers a
  * window-content capability and ignores all accessibility events. With key-event filtering
- * enabled it inspects only VOLUME_MUTE and VOLUME_UP/DOWN (KEYCODE_MUTE, other keys and
- * standalone volume keys are passed through untouched and nothing is logged): MUTE held as
- * a modifier makes the volume rocker dim the screen, short MUTE is a normal mute, and
- * HOME/LOCK_SCREEN run on sleep-timer expiry. Overlays are non-interactive accessibility
- * layers for pre-sleep warnings, soft dimming and the brightness percentage indicator.
+ * enabled it inspects only VOLUME_UP/DOWN (VOLUME_MUTE, KEYCODE_MUTE and all other keys are
+ * passed through untouched and nothing is logged): when the system media stream is muted the
+ * volume rocker adjusts screen brightness, otherwise volume works normally. HOME/LOCK_SCREEN
+ * run on sleep-timer expiry. Overlays are non-interactive accessibility layers for pre-sleep
+ * warnings, soft dimming and the brightness percentage indicator.
  */
 class SleepTimerAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,7 +53,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!isBrightnessGestureKeyCode(event.keyCode)) return false
+        if (!isBrightnessRockerKeyCode(event.keyCode)) return false
         return (applicationContext as? LauncherApp)?.brightnessMute?.onKeyEvent(event) == true
     }
 

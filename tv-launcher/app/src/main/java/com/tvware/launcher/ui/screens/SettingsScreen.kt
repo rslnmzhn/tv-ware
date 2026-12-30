@@ -69,6 +69,7 @@ fun SettingsScreen(
     val brightnessState by brightnessApp.brightnessMute.state.collectAsStateWithLifecycle()
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
+        brightnessApp.brightnessMute.refreshMuteDiagnostic()
         withFrameNanos { }
         runCatching { firstFocus.requestFocus() }
     }
@@ -308,7 +309,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Mute+громкость: ${brightnessState.brightnessPercent}%",
+                                text = "Яркость при Mute: ${brightnessState.brightnessPercent}%",
                                 style = TextStyle(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Normal,
@@ -331,6 +332,15 @@ fun SettingsScreen(
                                 onClick = { brightnessApp.brightnessMute.resetToFull() },
                             )
                         }
+                        Text(
+                            text = "VOL: ${brightnessState.diagnosticVolumeEvents} · яркость ${brightnessState.diagnosticBrightnessEvents} · громкость ${brightnessState.diagnosticVolumePassedEvents} · mute: ${if (brightnessState.diagnosticSystemMuted) "да" else "нет"}",
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = LauncherColors.TextMuted,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (!uiState.mediaState.hasAccess) {
