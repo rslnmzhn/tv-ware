@@ -92,6 +92,8 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
     fun performLockScreenAction(): Boolean = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
 
+    fun performRemoteGlobalAction(action: Int): Boolean = runCatching { performGlobalAction(action) }.getOrDefault(false)
+
     fun showWarningOverlay(remainingMs: Long) {
         val text = formatSleepWarning(remainingMs)
         mainHandler.post {

@@ -38,6 +38,7 @@ import com.tvware.launcher.ui.components.AppContextDialog
 import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.WallpaperVideoHost
 import com.tvware.launcher.ui.screens.HomeScreen
+import com.tvware.launcher.ui.screens.RemoteControlScreen
 import com.tvware.launcher.ui.screens.SettingsScreen
 import com.tvware.launcher.ui.screens.SleepTimerScreen
 import com.tvware.launcher.ui.screens.SleepTimerWarningHost
@@ -87,12 +88,14 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                 var settings by remember { mutableStateOf(false) }
+                var remoteControl by remember { mutableStateOf(false) }
                 var updates by remember { mutableStateOf(false) }
                 var sleepTimerOpen by remember { mutableStateOf(false) }
                 var menu by remember { mutableStateOf<TileMenu?>(null) }
-                isOverlayOpen = settings || updates || sleepTimerOpen
+                isOverlayOpen = settings || remoteControl || updates || sleepTimerOpen
                 closeOverlays = {
                     settings = false
+                    remoteControl = false
                     updates = false
                     sleepTimerOpen = false
                     menu = null
@@ -102,7 +105,7 @@ class MainActivity : ComponentActivity() {
                         menu = null
                     }
                 }
-                val keepScreenOn = state.showMediaScreen && !settings && !updates && !sleepTimerOpen
+                val keepScreenOn = state.showMediaScreen && !settings && !remoteControl && !updates && !sleepTimerOpen
                 DisposableEffect(keepScreenOn) {
                     if (keepScreenOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -118,8 +121,16 @@ class MainActivity : ComponentActivity() {
                         model.startWebSettingsServer()
                     }
                 }
-                BackHandler(enabled = !settings && !updates && !sleepTimerOpen && menu == null && !state.showMediaScreen) {}
-                if (settings) {
+                BackHandler(enabled = !settings && !remoteControl && !updates && !sleepTimerOpen && menu == null && !state.showMediaScreen) {}
+                if (remoteControl) {
+                    RemoteControlScreen(
+                        uiState = state,
+                        onBack = {
+                            remoteControl = false
+                            settings = true
+                        },
+                    )
+                } else if (settings) {
                     SettingsScreen(
                         uiState = state,
                         onRequestMediaAccess = ::openMediaAccessSettings,
@@ -137,6 +148,10 @@ class MainActivity : ComponentActivity() {
                         onBackgroundBlurAdjust = model::adjustBackgroundBlur,
                         onClearCustomBackground = model::clearCustomBackground,
                         onMediaScreenBackgroundChange = model::setMediaScreenBackground,
+                        onOpenRemoteControl = {
+                            settings = false
+                            remoteControl = true
+                        },
                         onBack = { settings = false },
                     )
                 } else if (updates) {

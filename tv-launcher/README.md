@@ -2,6 +2,10 @@
 
 Android TV: `com.rslnmzhn.tvware.lrclib`, minSdk 31, targetSdk 35.
 
+## Удалённое управление (mzhn-remote)
+
+В лаунчер встроен отключаемый LAN-сервер WSS `:8767/v1` с самоподписанным постоянным TLS-сертификатом (клиент пиннит SHA-256 DER), mDNS `_tvware._tcp.local.`, событиями статуса и UI сопряжения/отзыва устройств в настройках («Удалённое управление»). Полный контракт, операции, лимиты и ограничения: [docs/remote-protocol.md](../docs/remote-protocol.md).
+
 Этот fork собирается как параллельная версия `TV Launcher LRCLIB`: отдельный `applicationId`, своё имя и версия `-lrclib`, поэтому ставится рядом с оригинальным `com.tvware.launcher`, не заменяя его. Автообновление из upstream отключено (`SELF_UPDATE_ENABLED=false`).
 
 ## Тексты песен

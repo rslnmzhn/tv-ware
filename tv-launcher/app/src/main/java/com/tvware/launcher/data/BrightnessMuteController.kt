@@ -159,6 +159,17 @@ class BrightnessMuteController(context: Context) {
         syncAfterEvent()
     }
 
+    fun setBrightnessPercent(percent: Int) {
+        val target = percent.coerceIn(BRIGHTNESS_MIN_PERCENT, BRIGHTNESS_MAX_PERCENT)
+        val delta = target - engine.brightnessPercent
+        if (delta == 0) return
+        val now = SystemClock.uptimeMillis()
+        mainHandler.removeCallbacks(repeatRunnable)
+        engine.stopRepeating(now)
+        engine.adjustBrightness(delta, now)
+        syncAfterEvent()
+    }
+
     fun dumpDiagnostics(writer: PrintWriter) {
         val ui = state.value
         val volume = runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) }

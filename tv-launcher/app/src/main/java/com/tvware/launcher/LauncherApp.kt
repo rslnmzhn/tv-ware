@@ -9,6 +9,7 @@ import com.tvware.launcher.data.LauncherUpdater
 import com.tvware.launcher.data.MediaMonitor
 import com.tvware.launcher.data.NetworkMonitor
 import com.tvware.launcher.data.SleepTimerController
+import com.tvware.launcher.remote.RemoteController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +26,7 @@ class LauncherApp : Application() {
     val sleepTimer: SleepTimerController by lazy { SleepTimerController(this) }
     val brightnessMute: BrightnessMuteController by lazy { BrightnessMuteController(this) }
     val launcherUpdater: LauncherUpdater by lazy { LauncherUpdater(this) }
+    val remoteController: RemoteController by lazy { RemoteController(this, appScope) }
 
     @Volatile
     var happAutoStartAttempted: Boolean = false
@@ -38,5 +40,6 @@ class LauncherApp : Application() {
         mediaMonitor.start()
         // Restore a persisted sleep timer and reschedule its alarms if the process restarted.
         sleepTimer
+        remoteController.startIfEnabled()
     }
 }

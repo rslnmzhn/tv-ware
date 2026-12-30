@@ -60,6 +60,7 @@ fun SettingsScreen(
     onBackgroundBlurAdjust: (Int) -> Unit = {},
     onClearCustomBackground: () -> Unit = {},
     onMediaScreenBackgroundChange: (MediaScreenBackground) -> Unit = {},
+    onOpenRemoteControl: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -375,6 +376,13 @@ fun SettingsScreen(
                                     onClick = onRetryServer,
                                 )
                             }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ActionChip(
+                                label = "Удалённое управление",
+                                onClick = onOpenRemoteControl,
+                            )
                         }
 
                         if (onDebugApplePreview != null) {
