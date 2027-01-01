@@ -335,6 +335,744 @@ class BrightnessGestureTest {
         assertFalse(engine.indicatorVisible)
     }
 
+    private class FakeWallpapers : WallpaperSelectionSource {
+        private val labelsByItem = mutableMapOf<String, List<String>>()
+        private val indices = mutableMapOf<String, Int>()
+        val selections = mutableListOf<Pair<String, Int>>()
+
+        fun set(item: String, labels: List<String>, initialIndex: Int = 0) {
+            labelsByItem[item] = labels
+            indices[item] = initialIndex
+        }
+
+        override fun labels(item: String): List<String> = labelsByItem[item].orEmpty()
+
+        override fun index(item: String): Int = indices[item] ?: 0
+
+        override fun select(item: String, index: Int) {
+            indices[item] = index
+            selections += item to index
+        }
+    }
+
+    private fun press(engine: BrightnessGestureEngine, key: Int, atMs: Long): GestureKeyDecision {
+        val down = engine.onKeyDown(key, atMs, 0)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(key, atMs + 30))
+        return down
+    }
+
+    private fun openGain(engine: BrightnessGestureEngine, openAt: Long) {
+        var at = openAt
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.GAIN, engine.panelItem)
+    }
+
+    @Test
+    fun upDownCycleAllPanelItemsWrapAndResetToBrightnessOnReopen() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 13_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        assertEquals(ControlPanelItem.BRIGHTNESS, engine.panelItem)
+        for (expected in listOf(
+            ControlPanelItem.GAIN,
+            ControlPanelItem.RESOLUTION,
+            ControlPanelItem.VIDEO,
+            ControlPanelItem.SVG,
+            ControlPanelItem.BRIGHTNESS,
+        )) {
+            press(engine, KEYCODE_DPAD_DOWN, at)
+            at += 100
+            assertEquals(expected, engine.panelItem)
+            assertTrue(engine.sliderVisible)
+        }
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.SVG, engine.panelItem)
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+
+        // Hardware repeat of UP/DOWN never cycles more than once per explicit press.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(KEYCODE_DPAD_UP, at, 0))
+        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(KEYCODE_DPAD_UP, at + 10, 1))
+        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(KEYCODE_DPAD_UP, at + 30))
+        at += 100
+
+        // Reopening always starts on brightness.
+        val idleAt = engine.sliderIdleAtMs
+        assertTrue(engine.onSliderIdleTimeout(idleAt))
+        at = idleAt + 200
+        openWithMute(engine, at)
+        assertEquals(ControlPanelItem.BRIGHTNESS, engine.panelItem)
+        assertEquals("Яркость", engine.toUi().panelTitle)
+        assertEquals("100%", engine.toUi().panelValue)
+    }
+
+    @Test
+    fun gainStepsTenthsDbWithinRangeResetsOnOkAndClamps() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 14_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 200
+        assertEquals("Усиление", engine.toUi().panelTitle)
+        assertEquals("0.0 дБ", engine.toUi().panelValue)
+
+        press(engine, left, at)
+        at += 100
+        assertEquals(-1, engine.gainDb10)
+        assertEquals("-0.1 дБ", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals(0, engine.gainDb10)
+
+        val holdAt = at
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, holdAt, 0))
+        var tickAt = holdAt + repeatDelay
+        engine.onRepeatTick(tickAt)
+        var guard = 0
+        while (engine.gainDb10 > GAIN_MIN_DB10 && guard++ < 2_000) {
+            tickAt += SLIDER_STEP_INTERVAL_MS
+            engine.onRepeatTick(tickAt)
+        }
+        assertEquals(GAIN_MIN_DB10, engine.gainDb10)
+        assertEquals("-60.0 дБ", engine.toUi().panelValue)
+        assertFalse(engine.canStepNext())
+        assertFalse(engine.onRepeatTick(tickAt + SLIDER_STEP_INTERVAL_MS))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, tickAt + 2 * SLIDER_STEP_INTERVAL_MS))
+        at = tickAt + 200
+        press(engine, center, at)
+        at += 100
+        assertEquals(0, engine.gainDb10)
+        assertTrue(engine.sliderVisible)
+        assertEquals(ControlPanelItem.GAIN, engine.panelItem)
+
+        // Upper range clamps at +18.0 dB once confirmed.
+        engine.restoreGainDb10(GAIN_MAX_DB10 - 1)
+        press(engine, right, at)
+        at += 100
+        assertEquals(GAIN_MAX_DB10, engine.gainDb10)
+        assertFalse(engine.canStepNext())
+        press(engine, right, at)
+        at += 100
+        assertEquals(GAIN_MAX_DB10, engine.gainDb10)
+        assertEquals("+18.0 дБ", engine.toUi().panelValue)
+    }
+
+    @Test
+    fun gainAbovePlusSixRequiresExplicitOkConfirmationAtBoundary() {
+        val engine = BrightnessGestureEngine(initialEnabled = true, initialGainDb10 = 59)
+        val t = 15_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 100
+        assertEquals("+5.9 дБ", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals(60, engine.gainDb10)
+        assertFalse(engine.gainConfirmPending)
+
+        // Right at +6.0 only arms the confirmation prompt.
+        press(engine, right, at)
+        at += 100
+        assertEquals(60, engine.gainDb10)
+        assertTrue(engine.gainConfirmPending)
+        assertTrue(engine.toUi().panelHint!!.isNotBlank())
+        assertFalse(engine.canStepNext())
+
+        // Releasing the key cancels repeat scheduling; OK confirms and steps above +6.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(center, at, 0))
+        assertEquals(61, engine.gainDb10)
+        assertFalse(engine.gainConfirmPending)
+        assertTrue(engine.gainConfirmedAboveLimit)
+        assertEquals("+6.1 дБ", engine.toUi().panelValue)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(center, at + 30))
+        assertTrue(engine.sliderVisible)
+        at += 100
+
+        press(engine, right, at)
+        at += 100
+        assertEquals(62, engine.gainDb10)
+        press(engine, left, at)
+        at += 100
+        assertEquals(61, engine.gainDb10)
+        press(engine, left, at)
+        at += 100
+        assertEquals(60, engine.gainDb10)
+        assertFalse(engine.gainConfirmedAboveLimit)
+
+        // Crossing again needs OK again; left cancels the pending prompt.
+        press(engine, right, at)
+        at += 100
+        assertTrue(engine.gainConfirmPending)
+        press(engine, left, at)
+        at += 100
+        assertEquals(59, engine.gainDb10)
+        assertFalse(engine.gainConfirmPending)
+        press(engine, right, at)
+        at += 100
+        press(engine, right, at)
+        at += 100
+        assertTrue(engine.gainConfirmPending)
+        // Switching items cancels pending confirmation.
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
+        assertFalse(engine.gainConfirmPending)
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.GAIN, engine.panelItem)
+        assertEquals(60, engine.gainDb10)
+        assertFalse(engine.gainConfirmPending)
+        press(engine, right, at)
+        at += 100
+        assertTrue(engine.gainConfirmPending)
+        press(engine, center, at)
+        at += 100
+        assertEquals(61, engine.gainDb10)
+        // OK outside the pending prompt resets gain to 0 dB.
+        press(engine, center, at)
+        at += 100
+        assertEquals(0, engine.gainDb10)
+        assertFalse(engine.gainConfirmedAboveLimit)
+        assertTrue(engine.sliderVisible)
+    }
+
+    @Test
+    fun repeatAcceleratesForNumericItemsOnly() {
+        val wallpapers = FakeWallpapers().apply {
+            set("resolution", listOf("1080p", "720p", "480p"))
+            set("video", listOf("Нет", "Один", "Два"))
+            set("svg", listOf("Выкл", "Вкл"))
+        }
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val t = 16_000_000L
+        openWithMute(engine, t)
+        val openAt = t + longPress + 100
+
+        // Brightness still starts at 1 pp per tick, then accelerates after 1 s hold.
+        val brightDown = openAt
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, brightDown, 0))
+        assertEquals(99, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(brightDown + repeatDelay))
+        assertEquals(98, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(brightDown + SLIDER_REPEAT_ACCEL_1_AT_MS))
+        assertEquals(96, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(brightDown + SLIDER_REPEAT_ACCEL_2_AT_MS))
+        assertEquals(92, engine.brightnessPercent)
+        assertTrue(engine.onRepeatTick(brightDown + SLIDER_REPEAT_ACCEL_3_AT_MS))
+        assertEquals(84, engine.brightnessPercent)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, brightDown + SLIDER_REPEAT_ACCEL_3_AT_MS + 10))
+
+        // Gain repeats and accelerates in 0.1 dB steps.
+        val gainStart = brightDown + SLIDER_REPEAT_ACCEL_3_AT_MS + 200
+        openGain(engine, gainStart)
+        val gainAt = gainStart + 200
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, gainAt, 0))
+        assertEquals(-1, engine.gainDb10)
+        assertTrue(engine.onRepeatTick(gainAt + repeatDelay))
+        assertEquals(-2, engine.gainDb10)
+        assertTrue(engine.onRepeatTick(gainAt + SLIDER_REPEAT_ACCEL_1_AT_MS))
+        assertEquals(-4, engine.gainDb10)
+        assertTrue(engine.onRepeatTick(gainAt + SLIDER_REPEAT_ACCEL_2_AT_MS))
+        assertEquals(-8, engine.gainDb10)
+        assertTrue(engine.onRepeatTick(gainAt + SLIDER_REPEAT_ACCEL_3_AT_MS))
+        assertEquals(-16, engine.gainDb10)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, gainAt + SLIDER_REPEAT_ACCEL_3_AT_MS + 10))
+
+        // Wallpaper selection never repeats or accelerates.
+        val videoAt = gainAt + SLIDER_REPEAT_ACCEL_3_AT_MS + 200
+        press(engine, KEYCODE_DPAD_DOWN, videoAt)
+        press(engine, KEYCODE_DPAD_DOWN, videoAt + 100)
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        val selectAt = videoAt + 300
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, selectAt, 0))
+        assertEquals(1, wallpapers.index("video"))
+        assertFalse(engine.isRepeating)
+        assertFalse(engine.canStepNext())
+        assertFalse(engine.onRepeatTick(selectAt + repeatDelay))
+        assertFalse(engine.onRepeatTick(selectAt + 10_000))
+        assertEquals(1, wallpapers.index("video"))
+        // Hardware repeat on an explicit wallpaper press is swallowed without selecting.
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, selectAt + 100, 1))
+        assertEquals(1, wallpapers.index("video"))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(right, selectAt + 150))
+        assertEquals(1, wallpapers.index("video"))
+    }
+
+    @Test
+    fun wallpaperItemsCycleByExplicitPressesWithWrapAndUseWallpaperKeys() {
+        val wallpapers = FakeWallpapers().apply {
+            set("resolution", listOf("1080p", "720p", "480p"))
+            set("video", listOf("Нет", "Один", "Два"))
+            set("svg", listOf("Выкл", "Вкл"))
+        }
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val t = 17_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
+        assertEquals("Разрешение + блюр", engine.toUi().panelTitle)
+        assertEquals("1080p", engine.toUi().panelValue)
+
+        press(engine, right, at)
+        at += 100
+        assertEquals("resolution" to 1, wallpapers.selections.last())
+        assertEquals("720p", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals("resolution" to 2, wallpapers.selections.last())
+        press(engine, right, at)
+        at += 100
+        assertEquals("resolution" to 0, wallpapers.selections.last())
+        assertEquals("1080p", engine.toUi().panelValue)
+        press(engine, left, at)
+        at += 100
+        assertEquals("resolution" to 2, wallpapers.selections.last())
+        assertEquals("480p", engine.toUi().panelValue)
+
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        assertEquals("Видеообои", engine.toUi().panelTitle)
+        press(engine, right, at)
+        at += 100
+        assertEquals("video" to 1, wallpapers.selections.last())
+        assertEquals("Один", engine.toUi().panelValue)
+
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.SVG, engine.panelItem)
+        assertEquals("SVG-анимации", engine.toUi().panelTitle)
+        press(engine, right, at)
+        at += 100
+        assertEquals("svg" to 1, wallpapers.selections.last())
+        assertEquals("Вкл", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals("svg" to 0, wallpapers.selections.last())
+        assertEquals("Выкл", engine.toUi().panelValue)
+
+        // Center/Enter confirms and closes on list items; OK resets only on gain.
+        press(engine, center, at)
+        at += 100
+        assertFalse(engine.sliderVisible)
+        assertEquals(BRIGHTNESS_MAX_PERCENT, engine.brightnessPercent)
+    }
+
+    @Test
+    fun wallpaperWithoutOptionsIsSafeAndConsumed() {
+        val wallpapers = FakeWallpapers().apply { set("video", emptyList()) }
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val t = 18_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        repeat(3) {
+            press(engine, KEYCODE_DPAD_DOWN, at)
+            at += 100
+        }
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        press(engine, right, at)
+        at += 100
+        assertTrue(wallpapers.selections.isEmpty())
+        assertEquals("—", engine.toUi().panelValue)
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.SVG, engine.panelItem)
+        assertTrue(wallpapers.selections.isEmpty())
+    }
+
+    @Test
+    fun singleOptionVideoAppliesOnExplicitPressAndSwitchesFromSvg() {
+        val wallpapers = FakeWallpapers().apply {
+            set("video", listOf("Видео"))
+            set("svg", listOf("Выкл", "Аврора", "Неон"), initialIndex = 2)
+        }
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val t = 18_500_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        repeat(4) {
+            press(engine, KEYCODE_DPAD_DOWN, at)
+            at += 100
+        }
+        assertEquals(ControlPanelItem.SVG, engine.panelItem)
+        assertEquals("Неон", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals("svg" to 0, wallpapers.selections.last())
+        assertEquals("Выкл", engine.toUi().panelValue)
+
+        // Video stays index 0 / labels size 1; an explicit press must still call select(0).
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        assertEquals("Видео", engine.toUi().panelValue)
+        press(engine, right, at)
+        at += 100
+        assertEquals("video" to 0, wallpapers.selections.last())
+        press(engine, left, at)
+        at += 100
+        assertEquals("video" to 0, wallpapers.selections.last())
+        assertEquals(2, wallpapers.selections.count { it.first == "video" })
+    }
+
+    @Test
+    fun svgOffCyclesToFirstFromOffLeftToLastAndReturnsToSingleVideo() {
+        val wallpapers = FakeWallpapers().apply {
+            set("video", listOf("Видео"))
+            set("svg", listOf("Выкл", "Аврора", "Неон", "Матрица"), initialIndex = 0)
+        }
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val t = 18_700_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        repeat(4) {
+            press(engine, KEYCODE_DPAD_DOWN, at)
+            at += 100
+        }
+        assertEquals(ControlPanelItem.SVG, engine.panelItem)
+        assertEquals("Выкл", engine.toUi().panelValue)
+
+        // Off → right selects the first SVG (index 1).
+        press(engine, right, at)
+        at += 100
+        assertEquals("svg" to 1, wallpapers.selections.last())
+        assertEquals("Аврора", engine.toUi().panelValue)
+        // First SVG → left returns to Off (index 0).
+        press(engine, left, at)
+        at += 100
+        assertEquals("svg" to 0, wallpapers.selections.last())
+        assertEquals("Выкл", engine.toUi().panelValue)
+        // Off → left wraps to the last SVG variant.
+        press(engine, left, at)
+        at += 100
+        assertEquals("svg" to 3, wallpapers.selections.last())
+        assertEquals("Матрица", engine.toUi().panelValue)
+
+        // Return to the single video option from SVG and select it explicitly.
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        press(engine, right, at)
+        at += 100
+        assertEquals("video" to 0, wallpapers.selections.last())
+        assertEquals("Видео", engine.toUi().panelValue)
+    }
+
+    @Test
+    fun gainConfirmationClearedByBackTimeoutAndDisconnect() {
+        val engine = BrightnessGestureEngine(initialEnabled = true, initialGainDb10 = 60)
+        val t = 19_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 100
+        press(engine, right, at)
+        at += 100
+        assertTrue(engine.gainConfirmPending)
+        press(engine, back, at)
+        at += 100
+        assertFalse(engine.sliderVisible)
+        assertFalse(engine.gainConfirmPending)
+        assertEquals(60, engine.gainDb10)
+
+        openWithMute(engine, at)
+        at += longPress + 200
+        openGain(engine, at)
+        at += 100
+        assertEquals("+6.0 дБ", engine.toUi().panelValue)
+        assertFalse(engine.gainConfirmedAboveLimit)
+        press(engine, right, at)
+        at += 100
+        assertTrue(engine.gainConfirmPending)
+        assertTrue(engine.onSliderIdleTimeout(engine.sliderIdleAtMs))
+        assertFalse(engine.sliderVisible)
+        assertFalse(engine.gainConfirmPending)
+        assertEquals(60, engine.gainDb10)
+
+        engine.restoreGainDb10(120)
+        assertEquals("+12.0 дБ", engine.toUi().panelValue)
+        assertTrue(engine.gainConfirmedAboveLimit)
+        engine.onServiceDisconnected(at + 1_000)
+        assertEquals(0, engine.gainDb10)
+        assertEquals(BRIGHTNESS_MAX_PERCENT, engine.brightnessPercent)
+        assertEquals(ControlPanelItem.BRIGHTNESS, engine.panelItem)
+        assertFalse(engine.gainConfirmPending)
+        assertFalse(engine.gainConfirmedAboveLimit)
+        assertFalse(engine.sliderVisible)
+    }
+
+    @Test
+    fun gainFormattingAndSingleItemUiState() {
+        assertEquals("0.0 дБ", formatGainDb(0))
+        assertEquals("+0.1 дБ", formatGainDb(1))
+        assertEquals("-0.1 дБ", formatGainDb(-1))
+        assertEquals("+6.0 дБ", formatGainDb(60))
+        assertEquals("+18.0 дБ", formatGainDb(180))
+        assertEquals("-60.0 дБ", formatGainDb(-600))
+        assertEquals("Яркость", ControlPanelItem.BRIGHTNESS.title)
+        assertEquals("Усиление", ControlPanelItem.GAIN.title)
+        assertEquals("Разрешение + блюр", ControlPanelItem.RESOLUTION.title)
+        assertEquals("Видеообои", ControlPanelItem.VIDEO.title)
+        assertEquals("SVG-анимации", ControlPanelItem.SVG.title)
+        assertEquals("resolution", ControlPanelItem.RESOLUTION.key)
+        assertEquals("video", ControlPanelItem.VIDEO.key)
+        assertEquals("svg", ControlPanelItem.SVG.key)
+        val engine = BrightnessGestureEngine(initialEnabled = true, initialGainDb10 = 61)
+        val ui = engine.toUi()
+        assertEquals(ControlPanelItem.BRIGHTNESS, ui.panelItem)
+        assertEquals("Яркость", ui.panelTitle)
+        assertEquals("100%", ui.panelValue)
+        assertEquals(null, ui.panelHint)
+        assertEquals(61, ui.gainDb10)
+    }
+
+    @Test
+    fun holdingRightFromPlusFivePointNineAtPlusSixShowsOkConfirmationWithoutOvershoot() {
+        val engine = BrightnessGestureEngine(initialEnabled = true, initialGainDb10 = 59)
+        val t = 20_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 100
+        val holdAt = at
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(right, holdAt, 0))
+        assertEquals(60, engine.gainDb10)
+        assertFalse(engine.gainConfirmPending)
+        assertTrue(engine.canStepNext())
+        assertFalse(engine.onRepeatTick(holdAt + repeatDelay - 1))
+        assertEquals(60, engine.gainDb10)
+
+        // The repeat tick at +6.0 arms the OK prompt instead of stepping over the boundary.
+        assertFalse(engine.onRepeatTick(holdAt + repeatDelay))
+        assertEquals(60, engine.gainDb10)
+        assertTrue(engine.gainConfirmPending)
+        assertEquals("+6.0 дБ", engine.toUi().panelValue)
+        assertTrue(engine.toUi().panelHint!!.isNotBlank())
+        assertFalse(engine.canStepNext())
+        for (tick in listOf(holdAt + repeatDelay + 50, holdAt + 2_000, holdAt + 10_000)) {
+            assertFalse(engine.onRepeatTick(tick))
+            assertEquals(60, engine.gainDb10)
+            assertTrue(engine.gainConfirmPending)
+        }
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(right, holdAt + 10_100))
+        assertEquals(60, engine.gainDb10)
+        assertTrue(engine.gainConfirmPending)
+    }
+
+    @Test
+    fun okResetStopsHeldRepeatSoDeferredTicksCannotReapplyGain() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 21_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 100
+        val holdAt = at
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(left, holdAt, 0))
+        assertEquals(-1, engine.gainDb10)
+        assertTrue(engine.isRepeating)
+        assertTrue(engine.canStepNext())
+
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(center, holdAt + 100, 0))
+        assertEquals(0, engine.gainDb10)
+        assertFalse(engine.isRepeating)
+        assertFalse(engine.canStepNext())
+        assertFalse(engine.onRepeatTick(holdAt + 500))
+        assertFalse(engine.onRepeatTick(holdAt + 5_000))
+        assertEquals(0, engine.gainDb10)
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(center, holdAt + 150))
+        assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(left, holdAt + 200))
+        assertEquals(0, engine.gainDb10)
+        assertTrue(engine.sliderVisible)
+    }
+
+    @Test
+    fun closingPanelKeepsAppliedGainInProcess() {
+        val engine = BrightnessGestureEngine(initialEnabled = true)
+        val t = 22_000_000L
+        openWithMute(engine, t)
+        var at = t + longPress + 200
+        openGain(engine, at)
+        at += 100
+        press(engine, right, at)
+        at += 100
+        press(engine, right, at)
+        at += 100
+        assertEquals(2, engine.gainDb10)
+        press(engine, back, at)
+        at += 100
+        assertFalse(engine.sliderVisible)
+        assertEquals(2, engine.gainDb10)
+
+        openWithMute(engine, at)
+        at += longPress + 200
+        assertEquals(ControlPanelItem.BRIGHTNESS, engine.panelItem)
+        openGain(engine, at)
+        at += 100
+        assertEquals("+0.2 дБ", engine.toUi().panelValue)
+        assertTrue(engine.onSliderIdleTimeout(engine.sliderIdleAtMs))
+        assertFalse(engine.sliderVisible)
+        assertEquals(2, engine.gainDb10)
+    }
+
+    @Test
+    fun gainTrackerSeparatesRampTargetFromConfirmedValue() {
+        val tracker = GainControlTracker()
+        assertTrue(tracker.shouldApply(120, explicit = true))
+        assertTrue(tracker.shouldApply(120, explicit = false))
+        tracker.beginExplicitAttempt()
+        tracker.onApplyAccepted(120)
+        assertEquals(120, tracker.rampTargetDb10)
+        assertEquals(0, tracker.confirmedDb10)
+        assertFalse(tracker.shouldApply(120, explicit = true))
+
+        tracker.onRamping(5)
+        assertEquals(120, tracker.rampTargetDb10)
+        assertEquals(5, tracker.confirmedDb10)
+        tracker.onActive(120)
+        assertEquals(120, tracker.confirmedDb10)
+
+        // A new target during a ramp is separate from the last confirmed value.
+        assertTrue(tracker.shouldApply(180, explicit = false))
+        tracker.onApplyAccepted(180)
+        assertEquals(180, tracker.rampTargetDb10)
+        assertEquals(120, tracker.confirmedDb10)
+        tracker.onActive(180)
+        assertEquals(180, tracker.confirmedDb10)
+    }
+
+    @Test
+    fun gainTrackerResetsOnRefusalAsyncErrorAndUnexpectedIdleWithoutAutoRetry() {
+        val tracker = GainControlTracker()
+        tracker.beginExplicitAttempt()
+        tracker.onApplyAccepted(180)
+        tracker.onActive(180)
+
+        // Async ERROR resets actual UI bookkeeping and refuses automatic re-apply.
+        tracker.onError(GAIN_ERROR_HINT)
+        assertEquals(0, tracker.rampTargetDb10)
+        assertEquals(0, tracker.confirmedDb10)
+        assertEquals(GAIN_ERROR_HINT, tracker.errorHint)
+        assertFalse(tracker.shouldApply(180, explicit = false))
+        assertFalse(tracker.shouldApply(180, explicit = false))
+        assertTrue(tracker.shouldApply(180, explicit = true))
+        tracker.beginExplicitAttempt()
+        assertEquals(null, tracker.errorHint)
+
+        // Synchronous refusal resets target and confirmed as well.
+        tracker.onApplyAccepted(90)
+        tracker.onActive(90)
+        tracker.onApplyRefused(GAIN_CONTROL_LOST_HINT)
+        assertEquals(0, tracker.rampTargetDb10)
+        assertEquals(0, tracker.confirmedDb10)
+        assertEquals(GAIN_CONTROL_LOST_HINT, tracker.errorHint)
+
+        // Unexpected IDLE while a target is active is an error, not a silent success.
+        tracker.beginExplicitAttempt()
+        tracker.onApplyAccepted(30)
+        assertTrue(tracker.onIdle())
+        assertEquals(0, tracker.rampTargetDb10)
+        assertEquals(0, tracker.confirmedDb10)
+        assertEquals(GAIN_ERROR_HINT, tracker.errorHint)
+
+        tracker.reset()
+        assertEquals(0, tracker.rampTargetDb10)
+        assertEquals(0, tracker.confirmedDb10)
+        assertEquals(null, tracker.errorHint)
+        assertFalse(tracker.onIdle())
+    }
+
+    @Test
+    fun gainAttachGuardIsScopedToExplicitNonZeroCallAndRestored() {
+        var guard: (() -> Boolean)? = null
+        var seen: (() -> Boolean)? = null
+        var seenTarget = -1
+        val accepted = applyGainWithAttachGuard(
+            targetDb10 = 50,
+            allowAttach = true,
+            getGuard = { guard },
+            setGuard = { guard = it },
+            apply = { target ->
+                seenTarget = target
+                seen = guard
+                true
+            },
+        )
+        assertTrue(accepted)
+        assertEquals(50, seenTarget)
+        assertTrue(seen != null)
+        assertTrue(seen!!.invoke())
+        assertEquals(null, guard)
+
+        val previous: () -> Boolean = { false }
+        guard = previous
+        var seenDuringCall: (() -> Boolean)? = null
+        val second = applyGainWithAttachGuard(
+            targetDb10 = 40,
+            allowAttach = true,
+            getGuard = { guard },
+            setGuard = { guard = it },
+            apply = {
+                seenDuringCall = guard
+                guard!!.invoke()
+                true
+            },
+        )
+        assertTrue(second)
+        assertTrue(guard === previous)
+        assertTrue(seenDuringCall != null && seenDuringCall !== previous)
+        assertTrue(seenDuringCall!!.invoke())
+
+        runCatching {
+            applyGainWithAttachGuard(
+                targetDb10 = 40,
+                allowAttach = true,
+                getGuard = { guard },
+                setGuard = { guard = it },
+                apply = { throw IllegalStateException("apply failed") },
+            )
+        }
+        assertTrue(guard === previous)
+
+        seen = null
+        guard = previous
+        applyGainWithAttachGuard(
+            targetDb10 = 40,
+            allowAttach = false,
+            getGuard = { guard },
+            setGuard = { guard = it },
+            apply = {
+                seen = guard
+                true
+            },
+        )
+        assertTrue(seen === previous)
+        applyGainWithAttachGuard(
+            targetDb10 = 0,
+            allowAttach = true,
+            getGuard = { guard },
+            setGuard = { guard = it },
+            apply = {
+                seen = guard
+                true
+            },
+        )
+        assertTrue(seen === previous)
+        assertTrue(guard === previous)
+    }
+
     @Test
     fun brightnessOverlayOpacityIsSafeAndClamped() {
         assertEquals(0f, brightnessOverlayAlpha(100), 0.0001f)

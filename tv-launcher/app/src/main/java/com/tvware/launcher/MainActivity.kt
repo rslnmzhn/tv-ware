@@ -29,14 +29,19 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import com.tvware.launcher.data.AppInfo
-import com.tvware.launcher.data.BackgroundMediaKind
-import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.LyricsAnimation
 import com.tvware.launcher.data.MediaNotificationListenerService
+import com.tvware.launcher.data.WallpaperControls
+import com.tvware.launcher.data.resolveWallpaperRenderState
+import com.tvware.launcher.data.wallpaperResolutionDivisor
 import com.tvware.launcher.ui.LauncherViewModel
 import com.tvware.launcher.ui.components.AppContextDialog
+import com.tvware.launcher.ui.components.AuroraWallpaper
+import com.tvware.launcher.ui.components.LocalAuroraWallpaperActive
 import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.WallpaperVideoHost
+import com.tvware.launcher.ui.components.auroraNames
+import com.tvware.launcher.ui.components.shouldPauseWallpaperVideo
 import com.tvware.launcher.ui.screens.HomeScreen
 import com.tvware.launcher.ui.screens.RemoteControlScreen
 import com.tvware.launcher.ui.screens.SettingsScreen
@@ -66,25 +71,53 @@ class MainActivity : ComponentActivity() {
             TvLauncherTheme {
                 val state by model.uiState.collectAsStateWithLifecycle()
                 val update by model.updateState.collectAsStateWithLifecycle()
+                val wallpaperControls by WallpaperControls.state(this@MainActivity)
+                    .collectAsStateWithLifecycle()
+                val videoPaused = shouldPauseWallpaperVideo(
+                    showMediaScreen = state.showMediaScreen,
+                    mediaBackground = state.mediaScreenBackground,
+                )
+                val renderState = resolveWallpaperRenderState(
+                    controls = wallpaperControls,
+                    mode = state.backgroundMode,
+                    customBackgroundPath = state.customBackgroundPath,
+                    customKind = state.customBackgroundKind,
+                    customFileExists = state.customBackgroundPath?.let { File(it).isFile } == true,
+                    svgCount = auroraNames.size,
+                )
+                val svgVariant = renderState.svgVariant
+                val auroraVariant = svgVariant?.takeUnless { videoPaused }
+                val activeVideoPath = renderState.videoPath
                 var videoFailed by remember(
                     state.backgroundMode,
                     state.customBackgroundPath,
                     state.customBackgroundKind,
+                    activeVideoPath,
+                    svgVariant != null,
+                    wallpaperControls.videoToken,
                 ) { mutableStateOf(false) }
-                val videoPath = state.customBackgroundPath.orEmpty()
-                val videoActive = state.backgroundMode == BackgroundMode.CUSTOM_FILE &&
-                    state.customBackgroundKind == BackgroundMediaKind.VIDEO &&
-                    videoPath.isNotBlank() &&
-                    !videoFailed
-                CompositionLocalProvider(LocalVideoWallpaperActive provides videoActive) {
+                val playbackVideoPath = activeVideoPath?.takeIf { !videoFailed }
+                CompositionLocalProvider(
+                    LocalVideoWallpaperActive provides (playbackVideoPath != null),
+                    LocalAuroraWallpaperActive provides (auroraVariant != null),
+                ) {
                     // No Compose background: Compose draws above the AndroidView video host.
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (videoActive) {
+                        if (auroraVariant != null) {
+                            AuroraWallpaper(
+                                variant = auroraVariant,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (playbackVideoPath != null) {
                             WallpaperVideoHost(
-                                file = File(videoPath),
+                                file = File(playbackVideoPath),
                                 blurPercent = state.backgroundBlurPercent,
                                 modifier = Modifier.fillMaxSize(),
                                 onFailed = { videoFailed = true },
+                                resolutionDivisor = wallpaperResolutionDivisor(
+                                    wallpaperControls.resolutionIndex,
+                                ),
+                                paused = videoPaused,
                             )
                         }
                 var settings by remember { mutableStateOf(false) }

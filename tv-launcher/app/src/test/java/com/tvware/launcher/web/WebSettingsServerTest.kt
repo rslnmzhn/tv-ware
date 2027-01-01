@@ -415,6 +415,72 @@ class WebSettingsServerTest {
     }
 
     @Test
+    fun unauthorizedUploadIsRejectedBeforeBodyReadAndTempFileCreation() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val uploadDir = Files.createTempDirectory("tv-bg-auth-test").toFile()
+        var saveCalled = false
+        val snapshot = WebSettingsSnapshot(
+            backgroundMode = BackgroundMode.GRADIENT,
+            hasCustomBackground = false,
+            gridColumns = 5,
+            mediaScreenEnabled = true,
+            mediaAccessGranted = true,
+            lyricsEnabled = true,
+            lyricsAnimation = LyricsAnimation.KARAOKE,
+            lyricsSyncOffsetMs = 0,
+            hasSpicyLyricsKey = false,
+            spicyLyricsKeyHint = "",
+            autoStartHapp = true,
+            hiddenApps = emptyList(),
+            visibleApps = emptyList(),
+        )
+        val server = WebSettingsServer(
+            scope = scope,
+            preferredPort = 0,
+            hostAddressProvider = { "127.0.0.1" },
+            uploadTempDir = uploadDir,
+            handler = object : WebSettingsHandler {
+                override suspend fun getSnapshot(): WebSettingsSnapshot = snapshot
+                override suspend fun updateSettings(patch: WebSettingsPatch): WebSettingsSnapshot = snapshot
+                override suspend fun saveCustomBackground(bytes: ByteArray): Boolean {
+                    saveCalled = true
+                    return true
+                }
+                override suspend fun saveCustomBackgroundFile(file: File, contentType: String?): Boolean {
+                    saveCalled = true
+                    return true
+                }
+                override suspend fun clearCustomBackground() = Unit
+            },
+        )
+        try {
+            val info = server.start()
+            assertNotNull(info)
+            val statusLine = Socket("127.0.0.1", info!!.port).use { socket ->
+                socket.soTimeout = 2_000
+                socket.getOutputStream().write(
+                    (
+                        "POST /api/background HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1\r\n" +
+                            "Content-Type: image/png\r\n" +
+                            "Content-Length: 1024\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(StandardCharsets.ISO_8859_1),
+                )
+                socket.getOutputStream().flush()
+                socket.getInputStream().bufferedReader().readLine()
+            }
+            assertTrue(statusLine.orEmpty().contains("401"))
+            assertTrue("upload temp dir must stay empty", uploadDir.listFiles().isNullOrEmpty())
+            assertFalse(saveCalled)
+        } finally {
+            server.stop()
+            scope.cancel()
+            uploadDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun qrMatrixEncodesUrlIntoSquareGrid() {
         val matrix = encodeQrMatrix("http://192.168.1.42:8765/?t=abc123", sizePx = 128)
         assertNotNull(matrix)

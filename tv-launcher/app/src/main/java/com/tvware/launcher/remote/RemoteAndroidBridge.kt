@@ -16,6 +16,7 @@ import com.tvware.launcher.data.MAX_CUSTOM_IMAGE_BYTES
 import com.tvware.launcher.data.MAX_CUSTOM_VIDEO_BYTES
 import com.tvware.launcher.data.computePlaybackPositionMs
 import com.tvware.launcher.data.detectBackgroundMediaKind
+import com.tvware.launcher.data.WallpaperControls
 import com.tvware.launcher.data.isSupportedVideoWallpaper
 import com.tvware.launcher.sleep.SleepTimerAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -211,6 +212,7 @@ class RemoteAndroidBridge(
         }
         return@withContext try {
             app.preferences.setCustomBackgroundPath(target.absolutePath)
+            WallpaperControls.onCustomBackgroundChanged(app, target.absolutePath, declaredKind)
             File(oldPath.orEmpty()).let { old ->
                 if (old.parentFile == app.filesDir && old.name.startsWith("custom_bg")) old.delete()
             }

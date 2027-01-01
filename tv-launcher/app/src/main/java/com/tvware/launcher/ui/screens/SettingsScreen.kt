@@ -359,7 +359,7 @@ fun SettingsScreen(
 
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = "Яркость (Mute/ползунок): ${brightnessState.brightnessPercent}%",
+                        text = "Яркость (MUTE-панель): ${brightnessState.brightnessPercent}%",
                         style = TextStyle(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Normal,
@@ -372,7 +372,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ActionChip(
-                            label = "Ползунок",
+                            label = "Панель",
                             onClick = { brightnessApp.brightnessMute.openBrightnessSlider() },
                         )
                         ActionChip(
@@ -399,7 +399,7 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        text = "MUTE: ${brightnessState.diagnosticMuteEvents} · короткий mute ${brightnessState.diagnosticMuteShortMutes} · ползунок ${brightnessState.diagnosticMuteSliderOpens} · открыт: ${if (brightnessState.sliderVisible) "да" else "нет"} · mute: ${if (brightnessState.diagnosticSystemMuted) "да" else "нет"}",
+                        text = "MUTE: ${brightnessState.diagnosticMuteEvents} · короткий mute ${brightnessState.diagnosticMuteShortMutes} · панель ${brightnessState.diagnosticMuteSliderOpens} · открыта: ${if (brightnessState.sliderVisible) "да" else "нет"} · mute: ${if (brightnessState.diagnosticSystemMuted) "да" else "нет"}",
                         style = TextStyle(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Normal,
@@ -408,7 +408,7 @@ fun SettingsScreen(
                         ),
                     )
                     Text(
-                        text = "VOL всегда штатный. Удерживайте MUTE ~1с или нажмите «Ползунок»; ←/→ яркость, OK/Back закрыть; таймаут 5с.",
+                        text = "VOL всегда штатный. Короткое MUTE — обычный mute; удержание ~1с или «Панель» открывает меню MUTE: ↑↓ — Яркость, Усиление, Разрешение + блюр, Видеообои, SVG-анимации; ←→ — значение или выбор обоев; OK — сброс усиления и подтверждение выше +6 дБ; Назад — закрыть; таймаут 5с. Кнопки -1%/+1% и 100% меняют только яркость.",
                         style = TextStyle(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Normal,

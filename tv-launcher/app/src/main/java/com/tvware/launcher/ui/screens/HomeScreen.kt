@@ -66,6 +66,7 @@ import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.backgroundBlurRadiusDp
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.components.AppTile
+import com.tvware.launcher.ui.components.LocalAuroraWallpaperActive
 import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
 import com.tvware.launcher.ui.components.StatusBar
 import com.tvware.launcher.ui.theme.LauncherColors
@@ -522,6 +523,7 @@ internal fun LauncherBackground(
     scrimAlpha: Float = 0.52f,
     blurPercent: Int = 0,
 ) {
+    if (LocalAuroraWallpaperActive.current) return
     when (mode) {
         BackgroundMode.BLACK -> {
             Box(

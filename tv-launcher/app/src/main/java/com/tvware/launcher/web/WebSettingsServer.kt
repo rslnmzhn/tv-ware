@@ -155,21 +155,24 @@ class WebSettingsServer(
                 client.soTimeout = socketTimeoutMs
                 val input = BufferedInputStream(client.getInputStream())
                 val output = client.getOutputStream()
-                val request = readHttpRequest(input) ?: run {
+                val requestHead = readHttpRequestHead(input) ?: run {
                     writeResponse(output, 400, "text/plain; charset=utf-8", "Bad Request".toByteArray())
                     return
                 }
-                uploadedFile = request.uploadFile
-                if (request.tooLarge) {
-                    writeResponse(output, 413, "text/plain; charset=utf-8", "Payload Too Large".toByteArray())
-                    return
-                }
-
-                val providedToken = request.headers["x-auth-token"] ?: request.queryParams["t"]
+                val providedToken = requestHead.headers["x-auth-token"] ?: requestHead.queryParams["t"]
                 if (!tokensEqual(expectedToken, providedToken)) {
                     writeResponse(output, 401, "text/plain; charset=utf-8", "Unauthorized".toByteArray())
                     return
                 }
+                if (requestHead.tooLarge) {
+                    writeResponse(output, 413, "text/plain; charset=utf-8", "Payload Too Large".toByteArray())
+                    return
+                }
+                val request = readRequestBody(input, requestHead) ?: run {
+                    writeResponse(output, 400, "text/plain; charset=utf-8", "Bad Request".toByteArray())
+                    return
+                }
+                uploadedFile = request.uploadFile
 
                 when {
                     request.method == "GET" && request.path == "/" -> {
@@ -234,9 +237,10 @@ class WebSettingsServer(
         val body: ByteArray,
         val tooLarge: Boolean = false,
         val uploadFile: File? = null,
+        val contentLength: Long = 0L,
     )
 
-    private fun readHttpRequest(input: InputStream): HttpRequest? {
+    private fun readHttpRequestHead(input: InputStream): HttpRequest? {
         val headerBytes = ByteArrayOutputStream()
         var matched = 0
         while (headerBytes.size() < MAX_HEADER_BYTES) {
@@ -279,13 +283,23 @@ class WebSettingsServer(
         val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
         val isBackgroundUpload = method == "POST" && path == "/api/background"
         val maxBodyBytes = if (isBackgroundUpload) MAX_BACKGROUND_UPLOAD_BYTES else MAX_UPLOAD_BYTES
-        if (contentLength < 0L || contentLength > maxBodyBytes) {
-            return HttpRequest(method, path, queryParams, headers, ByteArray(0), tooLarge = true)
-        }
+        val tooLarge = contentLength < 0L || contentLength > maxBodyBytes
+        return HttpRequest(
+            method = method,
+            path = path,
+            queryParams = queryParams,
+            headers = headers,
+            body = ByteArray(0),
+            tooLarge = tooLarge,
+            contentLength = if (tooLarge) 0L else contentLength,
+        )
+    }
+
+    private fun readRequestBody(input: InputStream, request: HttpRequest): HttpRequest? {
+        val contentLength = request.contentLength
+        val isBackgroundUpload = request.method == "POST" && request.path == "/api/background"
         if (isBackgroundUpload) {
-            if (contentLength == 0L) {
-                return HttpRequest(method, path, queryParams, headers, ByteArray(0), uploadFile = null)
-            }
+            if (contentLength == 0L) return request
             uploadTempDir.mkdirs()
             val temp = runCatching { File.createTempFile("bg_upload_", ".part", uploadTempDir) }.getOrNull()
                 ?: return null
@@ -304,15 +318,9 @@ class WebSettingsServer(
                 runCatching { temp.delete() }
                 return null
             }
-            return HttpRequest(
-                method = method,
-                path = path,
-                queryParams = queryParams,
-                headers = headers,
-                body = ByteArray(0),
-                uploadFile = temp,
-            )
+            return request.copy(uploadFile = temp)
         }
+        if (contentLength == 0L) return request
         val body = ByteArray(contentLength.toInt())
         var offset = 0
         while (offset < body.size) {
@@ -320,7 +328,7 @@ class WebSettingsServer(
             if (read < 0) return null
             offset += read
         }
-        return HttpRequest(method, path, queryParams, headers, body)
+        return request.copy(body = body)
     }
 
     private fun parseQuery(raw: String): Map<String, String> {

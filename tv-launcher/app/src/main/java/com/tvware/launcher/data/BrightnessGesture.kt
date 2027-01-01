@@ -1,6 +1,7 @@
 package com.tvware.launcher.data
 
 import androidx.compose.runtime.Immutable
+import kotlin.math.abs
 
 internal const val BRIGHTNESS_MIN_PERCENT = 15
 internal const val BRIGHTNESS_MAX_PERCENT = 100
@@ -9,9 +10,19 @@ internal const val MUTE_LONG_PRESS_MS = 1_000L
 internal const val MUTE_MAX_HOLD_MS = 12_000L
 internal const val SLIDER_STEP_INTERVAL_MS = 50L
 internal const val SLIDER_REPEAT_START_DELAY_MS = 400L
+internal const val SLIDER_REPEAT_ACCEL_1_AT_MS = 1_000L
+internal const val SLIDER_REPEAT_ACCEL_2_AT_MS = 2_000L
+internal const val SLIDER_REPEAT_ACCEL_3_AT_MS = 3_000L
 internal const val SLIDER_IDLE_TIMEOUT_MS = 5_000L
 internal const val MUTE_KEY_DEBOUNCE_MS = 40L
 internal const val MUTE_BOUNCE_TIMEOUT_MS = 500L
+
+internal const val GAIN_MIN_DB10 = -600
+internal const val GAIN_MAX_DB10 = 180
+internal const val GAIN_CONFIRM_THRESHOLD_DB10 = 60
+internal const val GAIN_CONFIRM_HINT = "OK — выше +6 дБ"
+internal const val GAIN_ERROR_HINT = "Ошибка усиления"
+internal const val GAIN_CONTROL_LOST_HINT = "Нет управления усилением"
 
 internal const val KEYCODE_VOLUME_MUTE = 164
 internal const val KEYCODE_VOLUME_UP = 24
@@ -19,9 +30,119 @@ internal const val KEYCODE_VOLUME_DOWN = 25
 internal const val KEYCODE_DPAD_LEFT = 21
 internal const val KEYCODE_DPAD_RIGHT = 22
 internal const val KEYCODE_DPAD_CENTER = 23
+internal const val KEYCODE_DPAD_UP = 19
+internal const val KEYCODE_DPAD_DOWN = 20
 internal const val KEYCODE_ENTER = 66
 internal const val KEYCODE_BACK = 4
 private const val NO_KEY_TIME_MS = -1_000_000_000_000L
+
+enum class ControlPanelItem(val key: String, val title: String) {
+    BRIGHTNESS("brightness", "Яркость"),
+    GAIN("gain", "Усиление"),
+    RESOLUTION("resolution", "Разрешение + блюр"),
+    VIDEO("video", "Видеообои"),
+    SVG("svg", "SVG-анимации"),
+}
+
+/** Adapter over WallpaperControls so the gesture engine stays pure and unit-testable. */
+internal interface WallpaperSelectionSource {
+    fun labels(item: String): List<String>
+    fun index(item: String): Int
+    fun select(item: String, index: Int)
+}
+
+internal fun formatGainDb(db10: Int): String {
+    val sign = when {
+        db10 > 0 -> "+"
+        db10 < 0 -> "-"
+        else -> ""
+    }
+    val magnitude = abs(db10)
+    return "$sign${magnitude / 10}.${magnitude % 10} дБ"
+}
+
+/**
+ * Pure bookkeeping for the global audio gain. [rampTargetDb10] is the last target accepted by
+ * AudioGainController, while [confirmedDb10] is the actual applied value reported by its state.
+ * Any refusal/error clears both and records a sticky error until an explicit user retry.
+ */
+internal class GainControlTracker {
+    var rampTargetDb10: Int = 0
+        private set
+    var confirmedDb10: Int = 0
+        private set
+    var errorHint: String? = null
+        private set
+
+    fun shouldApply(targetDb10: Int, explicit: Boolean): Boolean {
+        if (targetDb10 == rampTargetDb10) return false
+        if (!explicit && errorHint != null) return false
+        return true
+    }
+
+    fun beginExplicitAttempt() {
+        errorHint = null
+    }
+
+    fun onApplyAccepted(targetDb10: Int) {
+        rampTargetDb10 = targetDb10
+    }
+
+    fun onApplyRefused(hint: String) {
+        fail(hint)
+    }
+
+    fun onRamping(appliedDb10: Int) {
+        confirmedDb10 = appliedDb10
+    }
+
+    fun onActive(appliedDb10: Int) {
+        confirmedDb10 = appliedDb10
+    }
+
+    fun onIdle(): Boolean {
+        confirmedDb10 = 0
+        if (rampTargetDb10 != 0) {
+            fail(GAIN_ERROR_HINT)
+            return true
+        }
+        return false
+    }
+
+    fun onError(hint: String) {
+        fail(hint)
+    }
+
+    fun reset() {
+        rampTargetDb10 = 0
+        confirmedDb10 = 0
+        errorHint = null
+    }
+
+    private fun fail(hint: String) {
+        rampTargetDb10 = 0
+        confirmedDb10 = 0
+        errorHint = hint
+    }
+}
+
+/** Grants AudioGainController attach permission only around one explicit user call. */
+internal fun applyGainWithAttachGuard(
+    targetDb10: Int,
+    allowAttach: Boolean,
+    getGuard: () -> (() -> Boolean)?,
+    setGuard: ((() -> Boolean)?) -> Unit,
+    apply: (Int) -> Boolean,
+): Boolean {
+    if (!allowAttach || targetDb10 == 0) return apply(targetDb10)
+    val previous = getGuard()
+    setGuard { true }
+    return try {
+        apply(targetDb10)
+    } finally {
+        setGuard(previous)
+    }
+}
 
 internal fun isBrightnessSliderAdjustKey(keyCode: Int): Boolean =
     keyCode == KEYCODE_DPAD_LEFT || keyCode == KEYCODE_DPAD_RIGHT
@@ -47,24 +168,34 @@ data class BrightnessGestureUiState(
     val diagnosticMuteShortMutes: Int = 0,
     val diagnosticMuteSliderOpens: Int = 0,
     val diagnosticSystemMuted: Boolean = false,
+    val panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
+    val gainDb10: Int = 0,
+    val gainConfirmPending: Boolean = false,
+    val panelTitle: String = ControlPanelItem.BRIGHTNESS.title,
+    val panelValue: String = "$BRIGHTNESS_MAX_PERCENT%",
+    val panelHint: String? = null,
 )
 
 /**
- * Pure MUTE/slider brightness state machine. VOL is never handled here or in the service.
+ * Pure MUTE cyclic control-panel state machine. VOL is never handled here or in the service.
  *
  * - Option enabled + short VOLUME_MUTE (<1 s): SHORT_MUTE once on release.
- * - Option enabled + held VOLUME_MUTE (~1 s): opens the brightness slider without touching audio;
- *   slider stays open after MUTE release.
- * - Slider open: DPAD left/right adjust by +/-1 pp with smooth hold-repeat; center/enter confirm
- *   and close; Back closes; ~5 s idle closes. Every key event while open (and its repeats/UP tail)
- *   is consumed so nothing leaks to the foreground app.
- * - Outside the slider arrows/center and VOL pass through untouched. MUTE is never intercepted
+ * - Option enabled + held VOLUME_MUTE (~1 s): opens the panel on brightness without touching
+ *   audio; the panel stays open after MUTE release.
+ * - Panel open: DPAD up/down cycle Яркость → Усиление → Разрешение + блюр → Видеообои →
+ *   SVG-анимации; left/right step/repeat numeric items with acceleration (gain 0.1 dB) and cycle
+ *   wallpaper items only on explicit presses; OK resets gain (or confirms > +6 dB at the boundary);
+ *   Back closes; ~5 s idle closes. Every key event while open (and its repeats/UP tail) is consumed
+ *   so nothing leaks to the foreground app.
+ * - Outside the panel arrows/center and VOL pass through untouched. MUTE is never intercepted
  *   when the option is disabled.
- * - Manual fallback slider open and direct +/- adjustments work regardless of mute/option.
+ * - Manual fallback open and direct brightness adjustments work regardless of mute/option.
  */
 internal class BrightnessGestureEngine(
     initialEnabled: Boolean = true,
     initialBrightnessPercent: Int = BRIGHTNESS_MAX_PERCENT,
+    initialGainDb10: Int = 0,
+    private val wallpapers: WallpaperSelectionSource? = null,
 ) {
     var enabled: Boolean = initialEnabled
         private set
@@ -72,6 +203,14 @@ internal class BrightnessGestureEngine(
         BRIGHTNESS_MIN_PERCENT,
         BRIGHTNESS_MAX_PERCENT,
     )
+        private set
+    var panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS
+        private set
+    var gainDb10: Int = initialGainDb10.coerceIn(GAIN_MIN_DB10, GAIN_MAX_DB10)
+        private set
+    var gainConfirmPending: Boolean = false
+        private set
+    var gainConfirmedAboveLimit: Boolean = gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10
         private set
     var indicatorVisible: Boolean = false
         private set
@@ -116,11 +255,30 @@ internal class BrightnessGestureEngine(
     fun canStepNext(): Boolean {
         if (!sliderVisible) return false
         val key = activeSliderKey ?: return false
-        return if (key == KEYCODE_DPAD_RIGHT) {
-            brightnessPercent < BRIGHTNESS_MAX_PERCENT
-        } else {
-            brightnessPercent > BRIGHTNESS_MIN_PERCENT
+        val direction = if (key == KEYCODE_DPAD_RIGHT) 1 else -1
+        return when (panelItem) {
+            ControlPanelItem.BRIGHTNESS -> if (direction > 0) {
+                brightnessPercent < BRIGHTNESS_MAX_PERCENT
+            } else {
+                brightnessPercent > BRIGHTNESS_MIN_PERCENT
+            }
+            ControlPanelItem.GAIN -> if (direction > 0) {
+                canIncreaseGain()
+            } else {
+                gainDb10 > GAIN_MIN_DB10
+            }
+            else -> false
         }
+    }
+
+    private fun canIncreaseGain(): Boolean {
+        if (gainDb10 >= GAIN_MAX_DB10) return false
+        if (gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10 && !gainConfirmedAboveLimit) return false
+        if (gainDb10 == GAIN_CONFIRM_THRESHOLD_DB10 && !gainConfirmedAboveLimit) {
+            // Keep one repeat tick scheduled so holding right shows the OK prompt without stepping.
+            return !gainConfirmPending
+        }
+        return true
     }
 
     private fun showIndicator(nowMs: Long) {
@@ -133,6 +291,8 @@ internal class BrightnessGestureEngine(
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
         indicatorVisible = false
         indicatorHideAtMs = 0L
+        panelItem = ControlPanelItem.BRIGHTNESS
+        gainConfirmPending = false
         activeSliderKey = null
         repeatStartAtMs = 0L
         closeGuardUntilMs = 0L
@@ -143,6 +303,7 @@ internal class BrightnessGestureEngine(
         sliderIdleAtMs = 0L
         activeSliderKey = null
         repeatStartAtMs = 0L
+        gainConfirmPending = false
         closeGuardUntilMs = nowMs + MUTE_KEY_DEBOUNCE_MS
     }
 
@@ -151,13 +312,107 @@ internal class BrightnessGestureEngine(
         repeatStartAtMs = 0L
     }
 
-    private fun applySliderStep(keyCode: Int, nowMs: Long) {
-        val direction = if (keyCode == KEYCODE_DPAD_RIGHT) 1 else -1
-        brightnessPercent = (brightnessPercent + direction).coerceIn(
+    private fun cyclePanelItem(direction: Int, nowMs: Long) {
+        val items = ControlPanelItem.entries
+        panelItem = items[Math.floorMod(panelItem.ordinal + direction, items.size)]
+        gainConfirmPending = false
+        stopRepeat()
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+    }
+
+    private fun cycleWallpaper(direction: Int, nowMs: Long): Boolean {
+        val source = wallpapers ?: return false
+        val item = panelItem
+        val labels = source.labels(item.key)
+        if (labels.isEmpty()) return false
+        val current = source.index(item.key)
+        val next = if (current !in labels.indices) {
+            // No active option (index < 0, e.g. SVG while video is showing): start at the first one.
+            0
+        } else {
+            Math.floorMod(current + direction, labels.size)
+        }
+        // Single-option items (e.g. the current video) still apply on an explicit press.
+        source.select(item.key, next)
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        return true
+    }
+
+    private fun repeatMultiplier(nowMs: Long): Int {
+        val downAtMs = repeatStartAtMs - SLIDER_REPEAT_START_DELAY_MS
+        val heldMs = (nowMs - downAtMs).coerceAtLeast(0L)
+        return when {
+            heldMs >= SLIDER_REPEAT_ACCEL_3_AT_MS -> 8
+            heldMs >= SLIDER_REPEAT_ACCEL_2_AT_MS -> 4
+            heldMs >= SLIDER_REPEAT_ACCEL_1_AT_MS -> 2
+            else -> 1
+        }
+    }
+
+    private fun applyBrightnessStep(direction: Int, step: Int, nowMs: Long): Boolean {
+        val next = (brightnessPercent + direction * step).coerceIn(
             BRIGHTNESS_MIN_PERCENT,
             BRIGHTNESS_MAX_PERCENT,
         )
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        if (next == brightnessPercent) return false
+        brightnessPercent = next
+        return true
+    }
+
+    private fun applyGainStep(direction: Int, step: Int, nowMs: Long): Boolean {
+        var target = gainDb10 + direction * step
+        if (direction > 0) {
+            if (!gainConfirmedAboveLimit && target > GAIN_CONFIRM_THRESHOLD_DB10) {
+                if (gainDb10 >= GAIN_CONFIRM_THRESHOLD_DB10) {
+                    gainConfirmPending = true
+                    sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+                    return false
+                }
+                target = GAIN_CONFIRM_THRESHOLD_DB10
+            }
+            target = target.coerceAtMost(GAIN_MAX_DB10)
+        } else {
+            target = target.coerceAtLeast(GAIN_MIN_DB10).coerceAtMost(GAIN_MAX_DB10)
+            if (target <= GAIN_CONFIRM_THRESHOLD_DB10) {
+                gainConfirmedAboveLimit = false
+                gainConfirmPending = false
+            }
+        }
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        if (target == gainDb10) return false
+        gainDb10 = target
+        if (gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10) gainConfirmPending = false
+        return true
+    }
+
+    private fun applyHorizontalStep(direction: Int, step: Int, nowMs: Long): Boolean = when (panelItem) {
+        ControlPanelItem.BRIGHTNESS -> applyBrightnessStep(direction, step, nowMs)
+        ControlPanelItem.GAIN -> applyGainStep(direction, step, nowMs)
+        else -> cycleWallpaper(direction, nowMs)
+    }
+
+    private fun handleGainOk(nowMs: Long): Boolean {
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        stopRepeat()
+        if (gainConfirmPending) {
+            gainConfirmPending = false
+            gainConfirmedAboveLimit = true
+            gainDb10 = (GAIN_CONFIRM_THRESHOLD_DB10 + 1).coerceAtMost(GAIN_MAX_DB10)
+            return true
+        }
+        gainConfirmedAboveLimit = false
+        gainConfirmPending = false
+        if (gainDb10 == 0) return false
+        gainDb10 = 0
+        return true
+    }
+
+    /** Controller rollback/control-loss hook; never bypasses the +6 dB confirmation on edits. */
+    fun restoreGainDb10(db10: Int) {
+        gainDb10 = db10.coerceIn(GAIN_MIN_DB10, GAIN_MAX_DB10)
+        gainConfirmedAboveLimit = gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10
+        gainConfirmPending = false
     }
 
     private fun onMuteDown(nowMs: Long, repeatCount: Int): GestureKeyDecision {
@@ -273,10 +528,25 @@ internal class BrightnessGestureEngine(
             return GestureKeyDecision.CONSUME
         }
         suppressedKeys.add(keyCode)
-        if (isBrightnessSliderAdjustKey(keyCode)) {
-            activeSliderKey = keyCode
-            applySliderStep(keyCode, nowMs)
-            repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+        when {
+            keyCode == KEYCODE_DPAD_UP || keyCode == KEYCODE_DPAD_DOWN -> {
+                cyclePanelItem(if (keyCode == KEYCODE_DPAD_DOWN) 1 else -1, nowMs)
+            }
+            isBrightnessSliderAdjustKey(keyCode) -> {
+                val direction = if (keyCode == KEYCODE_DPAD_RIGHT) 1 else -1
+                if (panelItem == ControlPanelItem.BRIGHTNESS || panelItem == ControlPanelItem.GAIN) {
+                    activeSliderKey = keyCode
+                    applyHorizontalStep(direction, 1, nowMs)
+                    repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+                } else {
+                    stopRepeat()
+                    cycleWallpaper(direction, nowMs)
+                }
+            }
+            (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
+                panelItem == ControlPanelItem.GAIN -> {
+                handleGainOk(nowMs)
+            }
         }
         return GestureKeyDecision.CONSUME
     }
@@ -289,10 +559,11 @@ internal class BrightnessGestureEngine(
         val wasSuppressed = suppressedKeys.remove(keyCode)
         if (activeSliderKey == keyCode) stopRepeat()
         if (wasSuppressed || sliderVisible) lastSliderKeyUpAtMs[keyCode] = nowMs
+        val isGainOkKey = (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
+            panelItem == ControlPanelItem.GAIN
         val closesSlider = sliderVisible && wasSuppressed && (
-            keyCode == KEYCODE_DPAD_CENTER ||
-                keyCode == KEYCODE_ENTER ||
-                keyCode == KEYCODE_BACK
+            keyCode == KEYCODE_BACK ||
+                (!isGainOkKey && (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER))
             )
         if (closesSlider) {
             closeSlider(nowMs)
@@ -306,20 +577,15 @@ internal class BrightnessGestureEngine(
         }
     }
 
-    /** One smooth auto-repeat step for the held DPAD left/right direction. */
+    /** One smooth auto-repeat step for the held DPAD left/right direction (accelerating). */
     fun onRepeatTick(nowMs: Long): Boolean {
         if (!sliderVisible) return false
         if (nowMs < repeatStartAtMs) return false
         val key = activeSliderKey ?: return false
+        if (panelItem != ControlPanelItem.BRIGHTNESS && panelItem != ControlPanelItem.GAIN) return false
         val direction = if (key == KEYCODE_DPAD_RIGHT) 1 else -1
-        val next = (brightnessPercent + direction).coerceIn(
-            BRIGHTNESS_MIN_PERCENT,
-            BRIGHTNESS_MAX_PERCENT,
-        )
-        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
-        if (next == brightnessPercent) return false
-        brightnessPercent = next
-        return true
+        val multiplier = repeatMultiplier(nowMs)
+        return applyHorizontalStep(direction, multiplier, nowMs)
     }
 
     fun onSliderIdleTimeout(nowMs: Long): Boolean {
@@ -395,9 +661,26 @@ internal class BrightnessGestureEngine(
         sliderIdleAtMs = 0L
         activeSliderKey = null
         repeatStartAtMs = 0L
+        panelItem = ControlPanelItem.BRIGHTNESS
+        gainDb10 = 0
+        gainConfirmPending = false
+        gainConfirmedAboveLimit = false
         brightnessPercent = BRIGHTNESS_MAX_PERCENT
         indicatorVisible = showIndicator
         indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
+    }
+
+    private fun currentPanelValue(): String = when (panelItem) {
+        ControlPanelItem.BRIGHTNESS -> "$brightnessPercent%"
+        ControlPanelItem.GAIN -> formatGainDb(gainDb10)
+        ControlPanelItem.RESOLUTION,
+        ControlPanelItem.VIDEO,
+        ControlPanelItem.SVG -> {
+            val source = wallpapers
+            val labels = source?.labels(panelItem.key).orEmpty()
+            val index = source?.index(panelItem.key) ?: 0
+            labels.getOrNull(index.coerceIn(0, labels.lastIndex.coerceAtLeast(0))) ?: "—"
+        }
     }
 
     fun toUi(): BrightnessGestureUiState = BrightnessGestureUiState(
@@ -406,5 +689,11 @@ internal class BrightnessGestureEngine(
         holding = muteHeld || sliderVisible,
         indicatorVisible = indicatorVisible,
         sliderVisible = sliderVisible,
+        panelItem = panelItem,
+        gainDb10 = gainDb10,
+        gainConfirmPending = gainConfirmPending,
+        panelTitle = panelItem.title,
+        panelValue = currentPanelValue(),
+        panelHint = if (panelItem == ControlPanelItem.GAIN && gainConfirmPending) GAIN_CONFIRM_HINT else null,
     )
 }

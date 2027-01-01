@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
 import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
+import com.tvware.launcher.data.BRIGHTNESS_MIN_PERCENT
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
 import java.io.FileDescriptor
@@ -321,6 +322,31 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     fun updateBrightnessOverlayInternal(percent: Int, showIndicator: Boolean, showSlider: Boolean) {
+        updateControlPanelInternal(
+            percent = percent,
+            showIndicator = showIndicator,
+            panelVisible = showSlider,
+            panelTitle = "Яркость",
+            panelValue = "$percent%",
+            panelHint = null,
+            panelProgress = if (showSlider) {
+                (percent.coerceIn(BRIGHTNESS_MIN_PERCENT, BRIGHTNESS_MAX_PERCENT) - BRIGHTNESS_MIN_PERCENT)
+                    .toFloat() / (BRIGHTNESS_MAX_PERCENT - BRIGHTNESS_MIN_PERCENT).toFloat()
+            } else {
+                null
+            },
+        )
+    }
+
+    fun updateControlPanelInternal(
+        percent: Int,
+        showIndicator: Boolean,
+        panelVisible: Boolean,
+        panelTitle: String,
+        panelValue: String,
+        panelHint: String?,
+        panelProgress: Float?,
+    ) {
         mainHandler.post {
             if (instance !== this) return@post
             val windowManager = getSystemService(WindowManager::class.java) ?: return@post
@@ -356,7 +382,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                 removeDimView(windowManager)
             }
 
-            if (showSlider) {
+            if (panelVisible) {
                 val view = sliderView ?: BrightnessSliderView(this).also { created ->
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -377,7 +403,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                         }
                 }
                 if (sliderView === view) {
-                    view.setPercent(percent)
+                    view.setPanel(panelTitle, panelValue, panelHint, panelProgress)
                 }
                 removeIndicatorView(windowManager)
             } else {
@@ -457,10 +483,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         gravity = Gravity.CENTER
         setPadding(dp(26), dp(10), dp(26), dp(10))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(16).toFloat()
-            setColor(Color.argb(205, 0, 0, 0))
-        }
+        setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), Color.argb(200, 0, 0, 0))
     }
 
     private fun createWarningView(): TextView = TextView(this).apply {
@@ -497,6 +520,26 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
         fun updateBrightnessOverlay(percent: Int, showIndicator: Boolean, showSlider: Boolean) {
             instance?.updateBrightnessOverlayInternal(percent, showIndicator, showSlider)
+        }
+
+        fun updateControlPanel(
+            percent: Int,
+            showIndicator: Boolean,
+            panelVisible: Boolean,
+            panelTitle: String,
+            panelValue: String,
+            panelHint: String?,
+            panelProgress: Float?,
+        ) {
+            instance?.updateControlPanelInternal(
+                percent = percent,
+                showIndicator = showIndicator,
+                panelVisible = panelVisible,
+                panelTitle = panelTitle,
+                panelValue = panelValue,
+                panelHint = panelHint,
+                panelProgress = panelProgress,
+            )
         }
 
         fun hideBrightnessOverlay() {

@@ -8,9 +8,15 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import com.tvware.launcher.sleep.SleepTimerAccessibilityService
 import java.io.PrintWriter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 /**
  * Handles MUTE (short = one system mute on release, ~1 s hold = brightness slider) and routes
@@ -23,8 +29,21 @@ class BrightnessMuteController(context: Context) {
     private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val wallpaperSource = object : WallpaperSelectionSource {
+        override fun labels(item: String): List<String> =
+            runCatching { WallpaperControls.labels(appContext, item) }.getOrDefault(emptyList())
+
+        override fun index(item: String): Int =
+            runCatching { WallpaperControls.index(appContext, item) }.getOrDefault(0)
+
+        override fun select(item: String, index: Int) {
+            runCatching { WallpaperControls.select(appContext, item, index) }
+        }
+    }
     private val engine = BrightnessGestureEngine(
         initialEnabled = preferences.getBoolean(KEY_ENABLED, true),
+        initialGainDb10 = 0,
+        wallpapers = wallpaperSource,
     )
     private val _state = MutableStateFlow(engine.toUi())
     val state: StateFlow<BrightnessGestureUiState> = _state.asStateFlow()
@@ -36,6 +55,15 @@ class BrightnessMuteController(context: Context) {
     private var diagnosticMuteSliderOpens: Int =
         preferences.getInt(KEY_DIAG_MUTE_SLIDER_OPENS, 0)
     private var diagnosticSystemMuted: Boolean = readSystemMuted()
+    private val gainTracker = GainControlTracker()
+    private val gainLostCallback: () -> Unit = { onGainControlLost() }
+    private val gainStateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var gainStateJob: Job? = null
+    private var sessionGeneration: Int = 0
+
+    init {
+        AudioGainController.onControlLost = gainLostCallback
+    }
 
     private val muteLongPressRunnable = Runnable {
         if (engine.onMuteLongPress(SystemClock.uptimeMillis())) {
@@ -59,6 +87,7 @@ class BrightnessMuteController(context: Context) {
             }
             val now = SystemClock.uptimeMillis()
             engine.onRepeatTick(now)
+            reconcileGain(explicit = false)
             publishOverlay()
             scheduleSliderIdle()
             if (engine.canStepNext()) {
@@ -118,12 +147,12 @@ class BrightnessMuteController(context: Context) {
             GestureKeyDecision.SHORT_MUTE -> {
                 diagnosticMuteShortMutes++
                 persistDiagnosticCounters()
-                syncAfterEvent()
+                syncAfterEvent(explicitGain = false)
                 performNormalMuteOnce()
                 return true
             }
             GestureKeyDecision.CONSUME -> {
-                syncAfterEvent()
+                syncAfterEvent(explicitGain = event.action == KeyEvent.ACTION_DOWN)
                 return true
             }
         }
@@ -134,6 +163,7 @@ class BrightnessMuteController(context: Context) {
         preferences.edit().putBoolean(KEY_ENABLED, enabled).apply()
         cancelAllTimers()
         engine.setEnabled(enabled, SystemClock.uptimeMillis())
+        reconcileGain(explicit = false)
         publishOverlay()
         if (engine.indicatorVisible) scheduleIndicatorHide()
     }
@@ -141,6 +171,7 @@ class BrightnessMuteController(context: Context) {
     fun resetToFull() {
         cancelAllTimers()
         engine.resetToFull(SystemClock.uptimeMillis(), showIndicator = true)
+        reconcileGain(explicit = false)
         publishOverlay()
         scheduleIndicatorHide()
     }
@@ -183,6 +214,11 @@ class BrightnessMuteController(context: Context) {
         writer.println("  mute_events=${ui.diagnosticMuteEvents}")
         writer.println("  mute_short_mutes=${ui.diagnosticMuteShortMutes}")
         writer.println("  mute_slider_opens=${ui.diagnosticMuteSliderOpens}")
+        writer.println("  panel_item=${ui.panelItem.key}")
+        writer.println("  gain_db10=${ui.gainDb10}")
+        writer.println("  gain_ramp_target_db10=${gainTracker.rampTargetDb10}")
+        writer.println("  gain_confirmed_db10=${gainTracker.confirmedDb10}")
+        writer.println("  gain_error=${gainTracker.errorHint ?: "none"}")
     }
 
     private fun persistDiagnosticCounters() {
@@ -199,15 +235,119 @@ class BrightnessMuteController(context: Context) {
     }
 
     fun onAccessibilityConnected() {
+        sessionGeneration++
+        AudioGainController.onControlLost = gainLostCallback
+        startGainStateObserver()
         diagnosticSystemMuted = readSystemMuted()
         publishOverlay()
         if (engine.indicatorVisible) scheduleIndicatorHide()
     }
 
     fun onServiceDisconnected() {
+        sessionGeneration++
         cancelAllTimers()
         engine.onServiceDisconnected(SystemClock.uptimeMillis())
+        releaseGain()
         publishOverlay()
+    }
+
+    private fun startGainStateObserver() {
+        if (gainStateJob?.isActive == true) return
+        gainStateJob = gainStateScope.launch {
+            AudioGainController.state.collect { state -> handleGainState(state) }
+        }
+    }
+
+    private fun handleGainState(state: AudioGainState) {
+        when (state.phase) {
+            AudioGainPhase.ERROR -> {
+                val current = AudioGainController.state.value
+                if (current.phase == AudioGainPhase.ERROR) {
+                    handleGainFailure(gainErrorHint(current))
+                }
+            }
+            AudioGainPhase.RAMPING -> gainTracker.onRamping(state.appliedDb10)
+            AudioGainPhase.ACTIVE -> gainTracker.onActive(state.appliedDb10)
+            AudioGainPhase.IDLE -> {
+                if (gainTracker.onIdle()) handleGainFailure(GAIN_ERROR_HINT)
+            }
+        }
+    }
+
+    private fun onGainControlLost() {
+        val generation = sessionGeneration
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            handleGainControlLost(generation)
+        } else {
+            mainHandler.post { handleGainControlLost(generation) }
+        }
+    }
+
+    private fun handleGainControlLost(generation: Int) {
+        if (generation != sessionGeneration) return
+        handleGainFailure(GAIN_CONTROL_LOST_HINT)
+    }
+
+    private fun handleGainFailure(hint: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { handleGainFailure(hint) }
+            return
+        }
+        gainTracker.onError(hint)
+        val now = SystemClock.uptimeMillis()
+        if (engine.panelItem == ControlPanelItem.GAIN) {
+            mainHandler.removeCallbacks(repeatRunnable)
+            engine.stopRepeating(now)
+        }
+        engine.restoreGainDb10(0)
+        scheduleSliderIdle()
+        scheduleIndicatorHide()
+        publishOverlay()
+    }
+
+    private fun gainErrorHint(state: AudioGainState): String {
+        val controlLost = state.controlLost ||
+            state.lastError == AudioGainError.CONTROL_LOST ||
+            state.lastError == AudioGainError.CONTROL_NOT_GRANTED
+        return if (controlLost) GAIN_CONTROL_LOST_HINT else GAIN_ERROR_HINT
+    }
+
+    private fun applyAudioGain(targetDb10: Int, explicit: Boolean): Boolean =
+        applyGainWithAttachGuard(
+            targetDb10 = targetDb10,
+            allowAttach = explicit,
+            getGuard = { AudioGainController.canAttachEffect },
+            setGuard = { AudioGainController.canAttachEffect = it },
+            apply = { db10 ->
+                runCatching { AudioGainController.applyGain(db10) }.getOrDefault(false)
+            },
+        )
+
+    private fun reconcileGain(explicit: Boolean) {
+        val target = engine.gainDb10
+        if (!gainTracker.shouldApply(target, explicit)) return
+        if (explicit) gainTracker.beginExplicitAttempt()
+        val audioState = AudioGainController.state.value
+        if (!explicit && audioState.phase == AudioGainPhase.ERROR) {
+            handleGainFailure(gainErrorHint(audioState))
+            return
+        }
+        if (applyAudioGain(target, explicit)) {
+            gainTracker.onApplyAccepted(target)
+        } else {
+            handleGainFailure(gainErrorHint(AudioGainController.state.value))
+        }
+    }
+
+    private fun releaseGain() {
+        if (AudioGainController.onControlLost == gainLostCallback) {
+            AudioGainController.onControlLost = null
+        }
+        gainTracker.reset()
+        // AudioGainController already aborted/released its own effect on ERROR; release() would wipe it.
+        if (AudioGainController.state.value.phase != AudioGainPhase.ERROR) {
+            runCatching { AudioGainController.release() }
+        }
     }
 
     private fun readSystemMuted(): Boolean {
@@ -226,7 +366,8 @@ class BrightnessMuteController(context: Context) {
         }
     }
 
-    private fun syncAfterEvent() {
+    private fun syncAfterEvent(explicitGain: Boolean = false) {
+        reconcileGain(explicit = explicitGain)
         val now = SystemClock.uptimeMillis()
         mainHandler.removeCallbacks(muteLongPressRunnable)
         if (engine.isMuteLongPressPending) {
@@ -273,25 +414,41 @@ class BrightnessMuteController(context: Context) {
         mainHandler.removeCallbacks(indicatorHideRunnable)
     }
 
-    private fun currentUi(): BrightnessGestureUiState = engine.toUi().copy(
-        diagnosticMuteEvents = diagnosticMuteEvents,
-        diagnosticMuteShortMutes = diagnosticMuteShortMutes,
-        diagnosticMuteSliderOpens = diagnosticMuteSliderOpens,
-        diagnosticSystemMuted = diagnosticSystemMuted,
-    )
+    private fun currentUi(): BrightnessGestureUiState {
+        val ui = engine.toUi()
+        return ui.copy(
+            diagnosticMuteEvents = diagnosticMuteEvents,
+            diagnosticMuteShortMutes = diagnosticMuteShortMutes,
+            diagnosticMuteSliderOpens = diagnosticMuteSliderOpens,
+            diagnosticSystemMuted = diagnosticSystemMuted,
+            panelHint = gainTracker.errorHint ?: ui.panelHint,
+        )
+    }
 
     private fun syncState() {
         _state.value = currentUi()
+    }
+
+    private fun panelProgress(ui: BrightnessGestureUiState): Float? = when (ui.panelItem) {
+        ControlPanelItem.BRIGHTNESS ->
+            (ui.brightnessPercent - BRIGHTNESS_MIN_PERCENT).toFloat() /
+                (BRIGHTNESS_MAX_PERCENT - BRIGHTNESS_MIN_PERCENT).toFloat()
+        ControlPanelItem.GAIN -> ((ui.gainDb10 + 600).toFloat() / 780f).coerceIn(0f, 1f)
+        else -> null
     }
 
     private fun publishOverlay() {
         val ui = currentUi()
         _state.value = ui
         if (ui.brightnessPercent < BRIGHTNESS_MAX_PERCENT || ui.indicatorVisible || ui.sliderVisible) {
-            SleepTimerAccessibilityService.updateBrightnessOverlay(
+            SleepTimerAccessibilityService.updateControlPanel(
                 percent = ui.brightnessPercent,
                 showIndicator = ui.indicatorVisible,
-                showSlider = ui.sliderVisible,
+                panelVisible = ui.sliderVisible,
+                panelTitle = ui.panelTitle,
+                panelValue = ui.panelValue,
+                panelHint = ui.panelHint,
+                panelProgress = if (ui.sliderVisible) panelProgress(ui) else null,
             )
         } else {
             SleepTimerAccessibilityService.hideBrightnessOverlay()

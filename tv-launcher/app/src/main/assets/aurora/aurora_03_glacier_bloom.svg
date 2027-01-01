@@ -1,0 +1,302 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" preserveAspectRatio="xMidYMid slice" role="img" aria-labelledby="title desc">
+  <title id="title">Ледяной цветок</title>
+  <desc id="desc">Прозрачные ледяные лепестки цвета инея, циана и кобальта, медленно раскрывающиеся, как полярный цветок.</desc>
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1920" y2="1080">
+      <stop offset="0" stop-color="#03101B" stop-opacity="1"/>
+      <stop offset="0.45" stop-color="#082033" stop-opacity="1"/>
+      <stop offset="0.72" stop-color="#0B1B3A" stop-opacity="1"/>
+      <stop offset="1" stop-color="#050C18" stop-opacity="1"/>
+    </linearGradient>
+    <radialGradient id="g0" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="390">
+      <stop offset="0" stop-color="#BAE6FD" stop-opacity="0.36"/>
+      <stop offset="0.32" stop-color="#BAE6FD" stop-opacity="0.238"/>
+      <stop offset="0.62" stop-color="#BAE6FD" stop-opacity="0.101"/>
+      <stop offset="0.84" stop-color="#BAE6FD" stop-opacity="0.025"/>
+      <stop offset="1" stop-color="#BAE6FD" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g1" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="450">
+      <stop offset="0" stop-color="#3B82F6" stop-opacity="0.28"/>
+      <stop offset="0.32" stop-color="#3B82F6" stop-opacity="0.185"/>
+      <stop offset="0.62" stop-color="#3B82F6" stop-opacity="0.078"/>
+      <stop offset="0.84" stop-color="#3B82F6" stop-opacity="0.02"/>
+      <stop offset="1" stop-color="#3B82F6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="430">
+      <stop offset="0" stop-color="#2DD4BF" stop-opacity="0.2"/>
+      <stop offset="0.32" stop-color="#2DD4BF" stop-opacity="0.132"/>
+      <stop offset="0.62" stop-color="#2DD4BF" stop-opacity="0.056"/>
+      <stop offset="0.84" stop-color="#2DD4BF" stop-opacity="0.014"/>
+      <stop offset="1" stop-color="#2DD4BF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="210">
+      <stop offset="0" stop-color="#F0F9FF" stop-opacity="0.46"/>
+      <stop offset="0.32" stop-color="#F0F9FF" stop-opacity="0.304"/>
+      <stop offset="0.62" stop-color="#F0F9FF" stop-opacity="0.129"/>
+      <stop offset="0.84" stop-color="#F0F9FF" stop-opacity="0.032"/>
+      <stop offset="1" stop-color="#F0F9FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g4" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="320">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.22"/>
+      <stop offset="0.32" stop-color="#22D3EE" stop-opacity="0.145"/>
+      <stop offset="0.62" stop-color="#22D3EE" stop-opacity="0.062"/>
+      <stop offset="0.84" stop-color="#22D3EE" stop-opacity="0.015"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="g5" gradientUnits="userSpaceOnUse" x1="-29.23" y1="-112" x2="26.28" y2="100.69">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#22D3EE" stop-opacity="0.28"/>
+      <stop offset="0.45" stop-color="#2563EB" stop-opacity="0.54"/>
+      <stop offset="0.64" stop-color="#4F46E5" stop-opacity="0.42"/>
+      <stop offset="0.84" stop-color="#1E3A8A" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#1E3A8A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g6" gradientUnits="userSpaceOnUse" x1="-78.36" y1="-86.68" x2="71.05" y2="78.6">
+      <stop offset="0" stop-color="#CCFBF1" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#5EEAD4" stop-opacity="0.26"/>
+      <stop offset="0.45" stop-color="#2DD4BF" stop-opacity="0.58"/>
+      <stop offset="0.62" stop-color="#0EA5E9" stop-opacity="0.52"/>
+      <stop offset="0.83" stop-color="#1D4ED8" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#1D4ED8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g7" gradientUnits="userSpaceOnUse" x1="-6.07" y1="185.09" x2="5.68" y2="-173.38">
+      <stop offset="0" stop-color="#E0F2FE" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#93C5FD" stop-opacity="0.28"/>
+      <stop offset="0.46" stop-color="#38BDF8" stop-opacity="0.58"/>
+      <stop offset="0.62" stop-color="#818CF8" stop-opacity="0.46"/>
+      <stop offset="0.84" stop-color="#1D4ED8" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#1D4ED8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g8" gradientUnits="userSpaceOnUse" x1="94.27" y1="74.73" x2="-87.96" y2="-69.73">
+      <stop offset="0" stop-color="#7DD3FC" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#38BDF8" stop-opacity="0.3"/>
+      <stop offset="0.45" stop-color="#2563EB" stop-opacity="0.66"/>
+      <stop offset="0.62" stop-color="#0EA5E9" stop-opacity="0.62"/>
+      <stop offset="0.83" stop-color="#164E63" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#164E63" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g9" gradientUnits="userSpaceOnUse" x1="66.36" y1="122.61" x2="-67.7" y2="-125.07">
+      <stop offset="0" stop-color="#F0F9FF" stop-opacity="0"/>
+      <stop offset="0.18" stop-color="#BAE6FD" stop-opacity="0.26"/>
+      <stop offset="0.43" stop-color="#7DD3FC" stop-opacity="0.64"/>
+      <stop offset="0.58" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="0.74" stop-color="#818CF8" stop-opacity="0.44"/>
+      <stop offset="0.9" stop-color="#4338CA" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#4338CA" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g10" gradientUnits="userSpaceOnUse" x1="106.82" y1="16.23" x2="-115.82" y2="-17.59">
+      <stop offset="0" stop-color="#99F6E4" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#2DD4BF" stop-opacity="0.28"/>
+      <stop offset="0.44" stop-color="#0EA5E9" stop-opacity="0.66"/>
+      <stop offset="0.61" stop-color="#2563EB" stop-opacity="0.6"/>
+      <stop offset="0.82" stop-color="#1E3A8A" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#1E3A8A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g11" gradientUnits="userSpaceOnUse" x1="0.02" y1="24.18" x2="-0.06" y2="-67.18">
+      <stop offset="0" stop-color="#E0F2FE" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#E0F2FE" stop-opacity="0.24"/>
+      <stop offset="0.5" stop-color="#F8FAFC" stop-opacity="0.86"/>
+      <stop offset="0.68" stop-color="#7DD3FC" stop-opacity="0.48"/>
+      <stop offset="0.88" stop-color="#818CF8" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#818CF8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g12" gradientUnits="userSpaceOnUse" x1="15.25" y1="28.52" x2="-59.23" y2="-110.75">
+      <stop offset="0" stop-color="#F0F9FF" stop-opacity="0"/>
+      <stop offset="0.26" stop-color="#F0F9FF" stop-opacity="0.25"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.84"/>
+      <stop offset="0.68" stop-color="#7DD3FC" stop-opacity="0.48"/>
+      <stop offset="0.88" stop-color="#A5B4FC" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#A5B4FC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g13" gradientUnits="userSpaceOnUse" x1="-7.61" y1="-21.97" x2="21.9" y2="63.26">
+      <stop offset="0" stop-color="#CCFBF1" stop-opacity="0"/>
+      <stop offset="0.28" stop-color="#CCFBF1" stop-opacity="0.24"/>
+      <stop offset="0.5" stop-color="#F0FDFA" stop-opacity="0.82"/>
+      <stop offset="0.7" stop-color="#5EEAD4" stop-opacity="0.45"/>
+      <stop offset="0.88" stop-color="#38BDF8" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="veil" gradientUnits="userSpaceOnUse" cx="960" cy="585" r="900">
+      <stop offset="0" stop-color="#03101B" stop-opacity="0.36"/>
+      <stop offset="0.38" stop-color="#03101B" stop-opacity="0.338"/>
+      <stop offset="0.62" stop-color="#03101B" stop-opacity="0.209"/>
+      <stop offset="0.82" stop-color="#03101B" stop-opacity="0.072"/>
+      <stop offset="1" stop-color="#03101B" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <g id="glow_frost_core">
+    <g transform="translate(1764.12 167.61)">
+      <animateTransform attributeName="transform" type="translate" values="1764.12,167.61;1761.47,167.98;1760.12,167.13;1760.28,165.2;1761.91,162.47;1764.78,159.37;1768.44,156.37;1772.33,153.92;1775.88,152.39;1778.53,152.02;1779.88,152.87;1779.72,154.8;1778.09,157.53;1775.22,160.63;1771.56,163.63;1767.67,166.08;1764.12,167.61" dur="60s" repeatCount="indefinite"/>
+      <g transform="scale(1.0405)">
+        <animateTransform attributeName="transform" type="scale" values="1.0405;1.0486;1.0494;1.0426;1.0294;1.0117;0.9922;0.9739;0.9595;0.9514;0.9506;0.9574;0.9706;0.9883;1.0078;1.0261;1.0405" dur="48s" repeatCount="indefinite"/>
+        <path d="M 390 0 C 390 215.4 215.4 390 0 390 C -215.4 390 -390 215.4 -390 0 C -390 -215.4 -215.4 -390 0 -390 C 215.4 -390 390 -215.4 390 0 Z" fill="url(#g0)" opacity="0.955">
+          <animate attributeName="opacity" values="0.955;0.971;0.979;0.978;0.969;0.951;0.929;0.906;0.885;0.869;0.861;0.862;0.871;0.889;0.911;0.934;0.955" dur="60s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="glow_cobalt_right">
+    <g transform="translate(1699.51 530)">
+      <animateTransform attributeName="transform" type="translate" values="1699.51,530;1697.6,526.17;1694.54,522.93;1690.78,520.76;1686.91,520;1683.51,520.76;1681.09,522.93;1680.03,526.17;1680.49,530;1682.4,533.83;1685.46,537.07;1689.22,539.24;1693.09,540;1696.49,539.24;1698.91,537.07;1699.97,533.83;1699.51,530" dur="60s" repeatCount="indefinite"/>
+      <g transform="scale(1.0294)">
+        <animateTransform attributeName="transform" type="scale" values="1.0294;1.0117;0.9922;0.9739;0.9595;0.9514;0.9506;0.9574;0.9706;0.9883;1.0078;1.0261;1.0405;1.0486;1.0494;1.0426;1.0294" dur="60s" repeatCount="indefinite"/>
+        <path d="M 450 0 C 450 248.5 248.5 450 0 450 C -248.5 450 -450 248.5 -450 0 C -450 -248.5 -248.5 -450 0 -450 C 248.5 -450 450 -248.5 450 0 Z" fill="url(#g1)" opacity="0.985">
+          <animate attributeName="opacity" values="0.985;0.962;0.933;0.901;0.873;0.852;0.841;0.842;0.855;0.878;0.907;0.939;0.967;0.988;0.999;0.998;0.985" dur="60s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="glow_teal_left">
+    <g transform="translate(253.71 809.51)">
+      <animateTransform attributeName="transform" type="translate" values="253.71,809.51;257.79,807.6;260.69,804.54;261.96,800.78;261.41,796.91;259.12,793.51;255.45,791.09;250.94,790.03;246.29,790.49;242.21,792.4;239.31,795.46;238.04,799.22;238.59,803.09;240.88,806.49;244.55,808.91;249.06,809.97;253.71,809.51" dur="60s" repeatCount="indefinite"/>
+      <g transform="scale(0.9845)">
+        <animateTransform attributeName="transform" type="scale" values="0.9845;0.9675;0.9554;0.9502;0.9524;0.962;0.9773;0.9961;1.0155;1.0325;1.0446;1.0498;1.0476;1.038;1.0227;1.0039;0.9845" dur="60s" repeatCount="indefinite"/>
+        <path d="M 430 0 C 430 237.5 237.5 430 0 430 C -237.5 430 -430 237.5 -430 0 C -430 -237.5 -237.5 -430 0 -430 C 237.5 -430 430 -237.5 430 0 Z" fill="url(#g2)" opacity="0.895">
+          <animate attributeName="opacity" values="0.895;0.868;0.849;0.84;0.844;0.859;0.884;0.914;0.945;0.972;0.991;1;0.996;0.981;0.956;0.926;0.895" dur="60s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="glow_bloom_heart">
+    <g transform="translate(1752 182.47)">
+      <animateTransform attributeName="transform" type="translate" values="1752,182.47;1752.61,185.2;1754.34,187.13;1756.94,187.98;1760,187.61;1763.06,186.08;1765.66,183.63;1767.39,180.63;1768,177.53;1767.39,174.8;1765.66,172.87;1763.06,172.02;1760,172.39;1756.94,173.92;1754.34,176.37;1752.61,179.37;1752,182.47" dur="48s" repeatCount="indefinite"/>
+      <g transform="scale(1.0411)">
+        <animateTransform attributeName="transform" type="scale" values="1.0411;1.0597;1.0691;1.0681;1.0566;1.0366;1.011;0.9837;0.9589;0.9403;0.9309;0.9319;0.9434;0.9634;0.989;1.0163;1.0411" dur="48s" repeatCount="indefinite"/>
+        <path d="M 210 0 C 210 116 116 210 0 210 C -116 210 -210 116 -210 0 C -210 -116 -116 -210 0 -210 C 116 -210 210 -116 210 0 Z" fill="url(#g3)" opacity="0.954">
+          <animate attributeName="opacity" values="0.954;0.96;0.947;0.918;0.877;0.831;0.786;0.749;0.726;0.72;0.733;0.762;0.803;0.849;0.894;0.931;0.954" dur="40s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="glow_bottom_left">
+    <g transform="translate(8.09 1123.53)">
+      <animateTransform attributeName="transform" type="translate" values="8.09,1123.53;5.22,1122.22;1.56,1122.1;-2.33,1123.18;-5.88,1125.3;-8.53,1128.13;-9.88,1131.25;-9.72,1134.18;-8.09,1136.47;-5.22,1137.78;-1.56,1137.9;2.33,1136.82;5.88,1134.7;8.53,1131.87;9.88,1128.75;9.72,1125.82;8.09,1123.53" dur="60s" repeatCount="indefinite"/>
+      <g transform="scale(1.0235)">
+        <animateTransform attributeName="transform" type="scale" values="1.0235;1.0093;0.9937;0.9791;0.9676;0.9611;0.9605;0.9659;0.9765;0.9907;1.0063;1.0209;1.0324;1.0389;1.0395;1.0341;1.0235" dur="60s" repeatCount="indefinite"/>
+        <path d="M 320 0 C 320 176.7 176.7 320 0 320 C -176.7 320 -320 176.7 -320 0 C -320 -176.7 -176.7 -320 0 -320 C 176.7 -320 320 -176.7 320 0 Z" fill="url(#g4)" opacity="0.967">
+          <animate attributeName="opacity" values="0.967;0.939;0.907;0.878;0.855;0.842;0.841;0.852;0.873;0.901;0.933;0.962;0.985;0.998;0.999;0.988;0.967" dur="60s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="petal_low_back">
+    <g transform="translate(-14.78 1126.91)">
+      <animateTransform attributeName="transform" type="translate" values="-14.78,1126.91;-17.83,1123.51;-22.74,1121.09;-28.74,1120.03;-34.94,1120.49;-40.39,1122.4;-44.26,1125.46;-45.95,1129.22;-45.22,1133.09;-42.17,1136.49;-37.26,1138.91;-31.26,1139.97;-25.06,1139.51;-19.61,1137.6;-15.74,1134.54;-14.05,1130.78;-14.78,1126.91" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(1.794)">
+        <animateTransform attributeName="transform" type="rotate" values="1.794;1.336;0.75;0.126;-0.44;-0.864;-1.08;-1.056;-0.794;-0.336;0.25;0.874;1.44;1.864;2.08;2.056;1.794" dur="80s" repeatCount="indefinite"/>
+        <g transform="scale(1)">
+          <animateTransform attributeName="transform" type="scale" values="1;0.9923;0.9859;0.9815;0.98;0.9815;0.9859;0.9923;1;1.0077;1.0141;1.0185;1.02;1.0185;1.0141;1.0077;1" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C 7.7 3.7 28.4 15.8 46.4 22.5 C 64.5 29.1 86.8 35.9 108.2 39.8 C 129.6 43.7 152.9 45.7 174.8 45.9 C 196.8 46 218 44.1 239.6 40.6 C 261.2 37.1 282.6 31 304.6 24.7 C 326.6 18.5 349.8 10 371.6 2.9 C 393.5 -4.1 415.7 -11.4 435.9 -17.5 C 456 -23.6 473.4 -28.6 492.5 -33.5 C 511.5 -38.5 529.8 -42.1 550.2 -47.4 C 570.6 -52.6 593.9 -57.9 614.8 -65 C 635.7 -72.1 658.2 -80.8 675.8 -90 C 693.3 -99.2 719.2 -109.1 720 -120 C 720.8 -130.9 696.8 -144 680.3 -155.5 C 663.8 -167 643.1 -179.9 621.2 -189.2 C 599.3 -198.5 573.7 -206.5 548.8 -211.4 C 524 -216.3 497.5 -218.4 471.9 -218.4 C 446.3 -218.5 420.7 -215 395.2 -211.5 C 369.8 -208 343.9 -202.7 319.3 -197.6 C 294.7 -192.6 270.2 -187 247.7 -181 C 225.2 -174.9 204.7 -169.4 184.3 -161.4 C 163.8 -153.4 144 -144.5 124.9 -132.9 C 105.9 -121.4 86.3 -106.8 70 -92 C 53.7 -77.2 38.6 -59.3 27 -43.9 C 15.3 -28.6 4.5 -7.3 0 0 C -4.5 7.3 -7.7 -3.7 0 0 Z" fill="url(#g5)" opacity="0.76">
+            <animate attributeName="opacity" values="0.76;0.722;0.689;0.668;0.66;0.668;0.689;0.722;0.76;0.798;0.831;0.852;0.86;0.852;0.831;0.798;0.76" dur="48s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="petal_low_front">
+    <g transform="translate(-32.32 1180)">
+      <animateTransform attributeName="transform" type="translate" values="-32.32,1180;-32.37,1175.41;-35.11,1171.51;-40.12,1168.91;-46.63,1168;-53.65,1168.91;-60.12,1171.51;-65.04,1175.41;-67.68,1180;-67.63,1184.59;-64.89,1188.49;-59.88,1191.09;-53.37,1192;-46.35,1191.09;-39.88,1188.49;-34.96,1184.59;-32.32,1180" dur="48s" repeatCount="indefinite"/>
+      <g transform="rotate(1.456)">
+        <animateTransform attributeName="transform" type="rotate" values="1.456;1.75;1.778;1.535;1.058;0.42;-0.282;-0.94;-1.456;-1.75;-1.778;-1.535;-1.058;-0.42;0.282;0.94;1.456" dur="60s" repeatCount="indefinite"/>
+        <g transform="scale(0.9932)">
+          <animateTransform attributeName="transform" type="scale" values="0.9932;0.9857;0.9804;0.9781;0.9791;0.9833;0.99;0.9983;1.0068;1.0143;1.0196;1.0219;1.0209;1.0167;1.01;1.0017;0.9932" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C 8.7 -1.2 32.3 -2.8 51.9 -6.9 C 71.5 -11 95.7 -16.9 117.9 -24.7 C 140 -32.5 163.7 -42.4 184.9 -53.5 C 206.2 -64.6 226.1 -76.8 245.2 -91.3 C 264.3 -105.8 281.9 -122.7 299.6 -140.4 C 317.4 -158.1 334.6 -178.9 351.6 -197.4 C 368.5 -215.9 385.3 -235 401.3 -251.3 C 417.2 -267.5 431.1 -281.2 447.4 -294.8 C 463.8 -308.3 480.6 -319.4 499.3 -332.5 C 518.1 -345.5 540.5 -358.8 559.7 -372.9 C 578.9 -387.1 599.5 -402.6 614.6 -417.1 C 629.6 -431.6 653 -450.5 650 -460 C 647 -469.5 617.5 -471 596.4 -473.9 C 575.4 -476.9 549.3 -479.2 523.5 -477.7 C 497.7 -476.3 468.7 -472.2 441.7 -465.4 C 414.7 -458.6 387.1 -448.8 361.5 -436.9 C 335.8 -425.1 311.7 -409.7 287.8 -394.3 C 263.9 -379 240.4 -361.5 218.3 -344.8 C 196.3 -328 174.7 -310.7 155.6 -293.8 C 136.4 -276.8 119.4 -261.2 103.5 -243.1 C 87.7 -225 73.2 -205.9 60.6 -185 C 47.9 -164.1 36.4 -139.9 27.7 -117.6 C 19 -95.4 12.8 -71.3 8.1 -51.7 C 3.5 -32.1 1.4 -8.6 0 0 C -1.4 8.6 -8.7 1.2 0 0 Z" fill="url(#g6)" opacity="0.709">
+            <animate attributeName="opacity" values="0.709;0.675;0.651;0.64;0.645;0.664;0.695;0.732;0.771;0.805;0.829;0.84;0.835;0.816;0.785;0.748;0.709" dur="40s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="petal_back_left">
+    <g transform="translate(1856.69 134.7)">
+      <animateTransform attributeName="transform" type="translate" values="1856.69,134.7;1856.04,136.82;1857.53,137.9;1860.91,137.78;1865.67,136.47;1871.1,134.18;1876.36,131.25;1880.65,128.13;1883.31,125.3;1883.96,123.18;1882.47,122.1;1879.09,122.22;1874.33,123.53;1868.9,125.82;1863.64,128.75;1859.35,131.87;1856.69,134.7" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(0.382)">
+        <animateTransform attributeName="transform" type="rotate" values="0.382;0.779;0.982;0.959;0.714;0.284;-0.265;-0.85;-1.382;-1.779;-1.982;-1.959;-1.714;-1.284;-0.735;-0.15;0.382" dur="80s" repeatCount="indefinite"/>
+        <g transform="scale(1.019)">
+          <animateTransform attributeName="transform" type="scale" values="1.019;1.0199;1.0178;1.013;1.0062;0.9984;0.9909;0.9848;0.981;0.9801;0.9822;0.987;0.9938;1.0016;1.0091;1.0152;1.019" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C -9 -7.4 -32.2 -28.4 -54 -44.2 C -75.9 -60.1 -103.4 -79 -131.1 -94.9 C -158.7 -110.8 -189.9 -127 -219.7 -139.5 C -249.6 -152 -279.4 -162.9 -310.4 -169.9 C -341.3 -177 -372.8 -180.6 -405.5 -181.6 C -438.2 -182.7 -473.3 -179.7 -506.6 -176.3 C -539.9 -173 -573.8 -166.7 -605.2 -161.3 C -636.7 -155.9 -664.9 -148.9 -695.2 -144.2 C -725.5 -139.4 -755.3 -135.6 -786.8 -132.6 C -818.4 -129.6 -853.3 -128.7 -884.5 -126.1 C -915.7 -123.5 -948.1 -121.4 -974 -117 C -999.9 -112.7 -1037.1 -110.7 -1040 -100 C -1042.9 -89.3 -1011.7 -69.4 -991.2 -52.6 C -970.6 -35.8 -944.3 -16.8 -916.7 0.7 C -889.1 18.2 -857 36.3 -825.5 52.5 C -794 68.7 -761.2 84.4 -727.8 97.8 C -694.4 111.1 -660 122.9 -625 132.7 C -589.9 142.5 -552.8 151.1 -517.5 156.7 C -482.2 162.3 -446.6 166.1 -413.4 166.5 C -380.2 166.9 -349.7 164.7 -318.4 159.2 C -287.1 153.7 -256.2 144.7 -225.4 133.4 C -194.7 122.2 -162.1 106.9 -133.7 91.8 C -105.3 76.7 -77.3 58.2 -55.1 42.9 C -32.8 27.6 -9.2 7.2 0 0 C 9.2 -7.2 9 7.4 0 0 Z" fill="url(#g7)" opacity="0.9">
+            <animate attributeName="opacity" values="0.9;0.894;0.877;0.851;0.82;0.789;0.763;0.746;0.74;0.746;0.763;0.789;0.82;0.851;0.877;0.894;0.9" dur="48s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="petal_blue_low">
+    <g transform="translate(1885.88 232.39)">
+      <animateTransform attributeName="transform" type="translate" values="1885.88,232.39;1882.33,232.02;1878.44,232.87;1874.78,234.8;1871.91,237.53;1870.28,240.63;1870.12,243.63;1871.47,246.08;1874.12,247.61;1877.67,247.98;1881.56,247.13;1885.22,245.2;1888.09,242.47;1889.72,239.37;1889.88,236.37;1888.53,233.92;1885.88,232.39" dur="48s" repeatCount="indefinite"/>
+      <g transform="rotate(1.902)">
+        <animateTransform attributeName="transform" type="rotate" values="1.902;1.521;0.908;0.157;-0.618;-1.299;-1.782;-1.994;-1.902;-1.521;-0.908;-0.157;0.618;1.299;1.782;1.994;1.902" dur="60s" repeatCount="indefinite"/>
+        <g transform="scale(1.0147)">
+          <animateTransform attributeName="transform" type="scale" values="1.0147;1.0058;0.9961;0.9869;0.9798;0.9757;0.9753;0.9787;0.9853;0.9942;1.0039;1.0131;1.0202;1.0243;1.0247;1.0213;1.0147" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C -8.7 2 -33 5.8 -52 12.2 C -70.9 18.6 -93.5 27.7 -113.6 38.3 C -133.7 49 -154.3 62.2 -172.6 76.2 C -190.8 90.1 -207.3 105.1 -223 122 C -238.7 138.8 -252.7 157.9 -266.7 177.4 C -280.8 196.9 -294.1 219.1 -307.3 238.9 C -320.6 258.6 -333.7 278.7 -346.1 295.9 C -358.5 313 -368.9 327.1 -381.9 341.8 C -394.9 356.5 -408.4 369 -423.9 383.9 C -439.4 398.9 -458.7 415 -475 431.5 C -491.3 448 -509.1 466.3 -521.6 482.7 C -534.1 499.1 -554.3 520.6 -550 530 C -545.7 539.4 -517 538.1 -495.9 539.3 C -474.9 540.6 -449.1 540.9 -423.8 537.3 C -398.6 533.7 -370.3 527.2 -344.5 517.6 C -318.7 508 -292.4 495 -269 479.8 C -245.5 464.6 -224.2 445.5 -203.6 426.7 C -183.1 407.9 -163.7 386.9 -145.6 367.1 C -127.5 347.3 -110.1 327 -94.8 307.8 C -79.5 288.5 -65.8 271.1 -53.6 251.5 C -41.3 231.8 -30.2 211.8 -21.5 189.9 C -12.8 168.1 -5.6 143.2 -1.3 120.4 C 3.1 97.6 4.3 73.2 4.5 53.1 C 4.8 33.1 0.8 8.9 0 0 C -0.8 -8.9 8.7 -2 0 0 Z" fill="url(#g8)" opacity="0.899">
+            <animate attributeName="opacity" values="0.899;0.863;0.824;0.788;0.759;0.743;0.741;0.755;0.781;0.817;0.856;0.892;0.921;0.937;0.939;0.925;0.899" dur="48s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="petal_ice_front">
+    <g transform="translate(1836.13 185.86)">
+      <animateTransform attributeName="transform" type="translate" values="1836.13,185.86;1832.8,183.08;1832.08,179.06;1834.09,174.43;1838.53,169.89;1844.71,166.12;1851.69,163.71;1858.42,163.01;1863.87,164.14;1867.2,166.92;1867.92,170.94;1865.91,175.57;1861.47,180.11;1855.29,183.88;1848.31,186.29;1841.58,186.99;1836.13,185.86" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(2.568)">
+        <animateTransform attributeName="transform" type="rotate" values="2.568;2.563;2.289;1.788;1.137;0.435;-0.212;-0.704;-0.968;-0.963;-0.689;-0.188;0.463;1.165;1.812;2.304;2.568" dur="80s" repeatCount="indefinite"/>
+        <g transform="scale(1.025)">
+          <animateTransform attributeName="transform" type="scale" values="1.025;1.0231;1.0177;1.0096;1;0.9904;0.9823;0.9769;0.975;0.9769;0.9823;0.9904;1;1.0096;1.0177;1.0231;1.025" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C -10.4 -1.7 -39.2 -8.9 -62.7 -10 C -86.2 -11.2 -114.7 -10.4 -141.2 -6.8 C -167.8 -3.3 -195.8 3.6 -222 11.5 C -248.2 19.4 -272.9 29.4 -298.2 40.7 C -323.6 51.9 -348.4 65.8 -374 79.1 C -399.7 92.5 -426.7 108.2 -452.1 121 C -477.5 133.8 -503.7 146 -526.5 156.1 C -549.3 166.2 -567.8 173.2 -588.9 181.5 C -610 189.7 -629.5 196.1 -653.1 205.6 C -676.7 215.1 -705 225.9 -730.5 238.3 C -756 250.8 -784.5 266 -806.1 280.4 C -827.7 294.8 -860.2 310.5 -860 325 C -859.8 339.5 -827.4 353.4 -804.6 367.1 C -781.8 380.8 -753.4 397 -723.4 407.1 C -693.4 417.2 -658.3 425.7 -624.5 427.8 C -590.7 429.9 -554 426.9 -520.6 419.5 C -487.2 412.1 -454.9 397.5 -424.1 383.4 C -393.4 369.4 -364.2 351.4 -336.1 335.3 C -308.1 319.2 -281.1 302.3 -255.8 286.7 C -230.6 271.2 -207.5 257.7 -184.7 241.8 C -161.9 225.9 -139.4 210.1 -118.8 191.2 C -98.2 172.3 -77.4 150 -61.1 128.2 C -44.7 106.3 -30.9 81.3 -20.7 59.9 C -10.5 38.6 -3.5 10 0 0 C 3.5 -10 10.4 1.7 0 0 Z" fill="url(#g9)" opacity="0.976">
+            <animate attributeName="opacity" values="0.976;0.961;0.936;0.906;0.875;0.848;0.829;0.82;0.824;0.839;0.864;0.894;0.925;0.952;0.971;0.98;0.976" dur="40s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="petal_jade_fan">
+    <g transform="translate(1909.25 253.84)">
+      <animateTransform attributeName="transform" type="translate" values="1909.25,253.84;1905.62,252.35;1901.13,252.04;1896.47,252.93;1892.35,254.9;1889.39,257.65;1888.05,260.75;1888.53,263.74;1890.75,266.16;1894.38,267.65;1898.87,267.96;1903.53,267.07;1907.65,265.1;1910.61,262.35;1911.95,259.25;1911.47,256.26;1909.25,253.84" dur="48s" repeatCount="indefinite"/>
+      <g transform="rotate(1.176)">
+        <animateTransform attributeName="transform" type="rotate" values="1.176;0.467;-0.313;-1.045;-1.618;-1.945;-1.975;-1.705;-1.176;-0.467;0.313;1.045;1.618;1.945;1.975;1.705;1.176" dur="60s" repeatCount="indefinite"/>
+        <g transform="scale(1.0077)">
+          <animateTransform attributeName="transform" type="scale" values="1.0077;0.998;0.9887;0.981;0.9762;0.9751;0.9777;0.9838;0.9923;1.002;1.0113;1.019;1.0238;1.0249;1.0223;1.0162;1.0077" dur="60s" repeatCount="indefinite"/>
+          <path d="M 0 0 C -6.1 4.9 -23.5 17 -36.7 29.2 C -49.8 41.3 -65.7 56.6 -78.8 72.7 C -92 88.9 -105.4 107.8 -115.6 126.1 C -125.8 144.4 -133.8 163 -139.9 182.4 C -146 201.8 -149.3 221 -152 242.2 C -154.7 263.5 -155.6 286.7 -156.1 309.8 C -156.5 332.9 -156 357.5 -154.7 381 C -153.4 404.5 -151.7 427.8 -148.2 450.7 C -144.7 473.7 -140 496.8 -133.8 518.8 C -127.6 540.8 -119.8 563.4 -111 582.8 C -102.3 602.2 -91.4 620.7 -81.2 635.2 C -71 649.7 -58.9 671.1 -50 670 C -41.1 668.9 -34.4 644.9 -28.1 628.5 C -21.8 612.2 -16.7 591.5 -12.2 571.9 C -7.7 552.3 -5 530.5 -1.2 511 C 2.6 491.6 5.7 473.6 10.4 455.2 C 15 436.9 20.7 420 26.7 400.9 C 32.7 381.8 40.2 361.1 46.3 340.6 C 52.5 320 59.6 298.4 63.8 277.7 C 68 257.1 71.1 237 71.5 216.7 C 71.9 196.5 69.7 176.6 66 156.3 C 62.2 136.1 55.9 114.5 49 95.1 C 42 75.8 32.6 55.9 24.4 40 C 16.2 24.2 4.1 6.7 0 0 C -4.1 -6.7 6.1 -4.9 0 0 Z" fill="url(#g10)" opacity="0.833">
+            <animate attributeName="opacity" values="0.833;0.794;0.759;0.733;0.721;0.724;0.741;0.77;0.807;0.846;0.881;0.907;0.919;0.916;0.899;0.87;0.833" dur="48s" repeatCount="indefinite"/>
+          </path>
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="filament_back">
+    <g transform="translate(1829.28 131.16)">
+      <animateTransform attributeName="transform" type="translate" values="1829.28,131.16;1829.33,133.2;1831.77,134;1836.22,133.42;1842,131.56;1848.24,128.7;1853.99,125.28;1858.37,121.82;1860.72,118.84;1860.67,116.8;1858.23,116;1853.78,116.58;1848,118.44;1841.76,121.3;1836.01,124.72;1831.63,128.18;1829.28,131.16" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(0.812)">
+        <animateTransform attributeName="transform" type="rotate" values="0.812;1.184;1.299;1.141;0.732;0.136;-0.557;-1.241;-1.812;-2.184;-2.299;-2.141;-1.732;-1.136;-0.443;0.241;0.812" dur="80s" repeatCount="indefinite"/>
+        <path d="M 0 0 C -8.5 -0.5 -30.5 -2.1 -51.1 -3.2 C -71.8 -4.3 -97.8 -5.6 -124 -6.6 C -150.3 -7.7 -180.1 -8.7 -208.4 -9.4 C -236.8 -10.2 -265.2 -11 -294.3 -11.2 C -323.5 -11.4 -352.5 -11.2 -383.3 -10.7 C -414.1 -10.3 -447.2 -9 -479.2 -8.5 C -511.1 -8 -544.2 -7.3 -575.1 -7.8 C -606 -8.2 -635 -8.9 -664.7 -11.4 C -694.3 -13.9 -723.5 -18.1 -753.1 -22.8 C -782.6 -27.5 -814.2 -34.1 -842.1 -39.5 C -869.9 -45 -897.9 -51.1 -920.1 -55.4 C -942.2 -59.6 -974.7 -66.2 -975 -65 C -975.3 -63.8 -943.4 -54.8 -921.8 -48.1 C -900.2 -41.5 -872.9 -32.8 -845.4 -25.3 C -817.9 -17.8 -786.4 -9.5 -756.7 -3.1 C -727.1 3.2 -697.4 8.9 -667.3 12.8 C -637.2 16.7 -607.5 18.7 -576.1 20.5 C -544.8 22.2 -511.3 22.8 -479.1 23.3 C -446.9 23.7 -413.8 23.4 -382.9 23.1 C -352.1 22.8 -323.1 22.4 -294 21.6 C -264.8 20.8 -236.5 19.9 -208.1 18.3 C -179.7 16.8 -149.8 14.5 -123.6 12.4 C -97.4 10.3 -71.5 7.5 -50.9 5.5 C -30.3 3.4 -8.5 0.9 0 0 C 8.5 -0.9 8.5 0.5 0 0 Z" fill="url(#g11)" opacity="0.843">
+          <animate attributeName="opacity" values="0.843;0.801;0.741;0.672;0.603;0.547;0.511;0.5;0.517;0.559;0.619;0.688;0.757;0.813;0.849;0.86;0.843" dur="40s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="filament_front">
+    <g transform="translate(1818.11 180.98)">
+      <animateTransform attributeName="transform" type="translate" values="1818.11,180.98;1815.3,177.48;1815.48,172.84;1818.64,167.76;1824.28,163.03;1831.56,159.36;1839.36,157.31;1846.5,157.19;1851.89,159.02;1854.7,162.52;1854.52,167.16;1851.36,172.24;1845.72,176.97;1838.44,180.64;1830.64,182.69;1823.5,182.81;1818.11,180.98" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(3)">
+        <animateTransform attributeName="transform" type="rotate" values="3;2.833;2.356;1.642;0.8;-0.042;-0.756;-1.233;-1.4;-1.233;-0.756;-0.042;0.8;1.642;2.356;2.833;3" dur="80s" repeatCount="indefinite"/>
+        <path d="M 0 0 C -6.8 3 -24.3 10.7 -40.6 18.3 C -56.8 25.9 -77.3 35.7 -97.6 45.8 C -117.9 55.8 -140.8 67.6 -162.6 78.8 C -184.4 90 -206.2 101 -228.3 112.9 C -250.4 124.8 -272.3 137.3 -295.3 150.4 C -318.4 163.5 -342.8 178.6 -366.8 191.7 C -390.8 204.7 -415.5 218.3 -439.2 228.9 C -463 239.6 -485.1 248.9 -509.1 255.6 C -533.1 262.3 -557.7 265.9 -583.3 268.9 C -608.9 272 -637.7 272.9 -662.9 274.1 C -688.1 275.4 -714.3 275.4 -734.7 276.4 C -755 277.4 -784.9 278.3 -785 280 C -785.1 281.7 -755.4 284 -735 286.4 C -714.7 288.7 -688.7 292.6 -663 294.2 C -637.4 295.7 -607.9 297.3 -581 295.9 C -554 294.4 -527.2 291.5 -501.4 285.3 C -475.6 279.1 -451.4 269.4 -426.2 258.8 C -401.1 248.2 -375.5 234.6 -350.8 221.6 C -326 208.7 -301.2 194.2 -278 181.1 C -254.8 168 -233.1 155.8 -211.3 143.2 C -189.6 130.5 -168.3 118.3 -147.5 105.2 C -126.7 92.1 -105.2 77.5 -86.5 64.5 C -67.8 51.4 -49.7 37.8 -35.3 27.1 C -20.9 16.3 -5.9 4.5 0 0 C 5.9 -4.5 6.8 -3 0 0 Z" fill="url(#g12)" opacity="0.818">
+          <animate attributeName="opacity" values="0.818;0.747;0.669;0.596;0.538;0.506;0.502;0.529;0.582;0.653;0.731;0.804;0.862;0.894;0.898;0.871;0.818" dur="40s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <g id="filament_low">
+    <g transform="translate(-8.71 1115.32)">
+      <animateTransform attributeName="transform" type="translate" values="-8.71,1115.32;-12.89,1111.86;-18.9,1109.65;-25.85,1109.01;-32.66,1110.05;-38.31,1112.6;-41.94,1116.27;-42.98,1120.52;-41.29,1124.68;-37.11,1128.14;-31.1,1130.35;-24.15,1130.99;-17.34,1129.95;-11.69,1127.4;-8.06,1123.73;-7.02,1119.48;-8.71,1115.32" dur="60s" repeatCount="indefinite"/>
+      <g transform="rotate(1.732)">
+        <animateTransform attributeName="transform" type="rotate" values="1.732;1.136;0.443;-0.241;-0.812;-1.184;-1.299;-1.141;-0.732;-0.136;0.557;1.241;1.812;2.184;2.299;2.141;1.732" dur="80s" repeatCount="indefinite"/>
+        <path d="M 0 0 C 5.3 -1.3 19.1 -4.6 31.9 -7.9 C 44.8 -11.3 60.9 -15.5 77.1 -20.1 C 93.2 -24.6 111.5 -30 128.9 -35.2 C 146.2 -40.5 163.6 -45.6 181.2 -51.5 C 198.8 -57.4 216.3 -63.7 234.8 -70.5 C 253.2 -77.4 272.7 -85.4 291.8 -92.5 C 310.8 -99.5 330.4 -107 348.9 -112.9 C 367.5 -118.7 384.8 -124 403.1 -127.7 C 421.5 -131.4 439.9 -133.3 458.9 -134.9 C 477.9 -136.5 498.7 -136.7 517 -137.2 C 535.3 -137.7 554.1 -137.5 568.7 -138 C 583.4 -138.5 604.9 -138.8 605 -140 C 605.1 -141.2 583.7 -143.2 569.1 -145 C 554.5 -146.9 535.9 -149.5 517.4 -151 C 498.9 -152.4 477.7 -153.9 458.1 -153.8 C 438.4 -153.7 418.8 -152.9 399.4 -150.4 C 380 -147.8 361.2 -143.5 341.6 -138.5 C 322.1 -133.6 301.6 -127.2 281.9 -120.8 C 262.3 -114.5 242.4 -107.2 223.8 -100.6 C 205.3 -93.9 188 -87.5 170.6 -80.7 C 153.3 -73.9 136.5 -67.2 119.8 -59.9 C 103.1 -52.6 85.8 -44.3 70.7 -36.9 C 55.5 -29.5 40.8 -21.7 29 -15.5 C 17.2 -9.4 4.8 -2.6 0 0 C -4.8 2.6 -5.3 1.3 0 0 Z" fill="url(#g13)" opacity="0.533">
+          <animate attributeName="opacity" values="0.533;0.48;0.447;0.441;0.462;0.507;0.57;0.64;0.707;0.76;0.793;0.799;0.778;0.733;0.67;0.6;0.533" dur="40s" repeatCount="indefinite"/>
+        </path>
+      </g>
+    </g>
+  </g>
+  <rect width="1920" height="1080" fill="url(#veil)"/>
+</svg>

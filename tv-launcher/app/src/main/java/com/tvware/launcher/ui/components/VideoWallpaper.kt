@@ -10,6 +10,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -19,17 +24,43 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.backgroundBlurRadiusDp
+import com.tvware.launcher.data.normalizeWallpaperDivisor
 import java.io.File
 import java.io.IOException
 
 /** True while the root video host owns the background, so screens draw no opaque fallback. */
 val LocalVideoWallpaperActive = staticCompositionLocalOf { false }
+
+/** True while the root Aurora SVG host owns the background. */
+val LocalAuroraWallpaperActive = staticCompositionLocalOf { false }
+
+internal fun wallpaperLayerScale(
+    parentWidthPx: Float,
+    parentHeightPx: Float,
+    layerWidthPx: Float,
+    layerHeightPx: Float,
+    divisor: Int,
+): Float {
+    if (layerWidthPx <= 0f || layerHeightPx <= 0f) {
+        return normalizeWallpaperDivisor(divisor).toFloat()
+    }
+    return maxOf(parentWidthPx / layerWidthPx, parentHeightPx / layerHeightPx)
+}
+
+internal fun shouldPauseWallpaperVideo(
+    showMediaScreen: Boolean,
+    mediaBackground: MediaScreenBackground,
+): Boolean = showMediaScreen && mediaBackground == MediaScreenBackground.ARTWORK
 
 @Composable
 internal fun WallpaperVideoHost(
@@ -37,6 +68,8 @@ internal fun WallpaperVideoHost(
     blurPercent: Int,
     modifier: Modifier = Modifier,
     onFailed: () -> Unit = {},
+    resolutionDivisor: Int = 1,
+    paused: Boolean = false,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -60,10 +93,11 @@ internal fun WallpaperVideoHost(
     val currentOnFailed by rememberUpdatedState(onFailed)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val blurCache = remember { VideoWallpaperBlurCache() }
+    val divisor = normalizeWallpaperDivisor(resolutionDivisor)
 
     val texture = surfaceTexture
-    DisposableEffect(file, texture, resumed) {
-        if (!resumed || texture == null) return@DisposableEffect onDispose {}
+    DisposableEffect(file, texture, resumed, paused) {
+        if (!resumed || paused || texture == null) return@DisposableEffect onDispose {}
         val player = SilentVideoWallpaperPlayer(
             file = file,
             surfaceTexture = texture,
@@ -73,38 +107,67 @@ internal fun WallpaperVideoHost(
         onDispose { player.stop() }
     }
 
-    AndroidView(
-        factory = {
-            TextureView(context).apply {
-                isOpaque = true
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        surfaceTexture = st
+    // The texture layer is laid out and blurred at screen/divisor, then scaled
+    // up uniformly; blur radius is divided accordingly to keep the same look.
+    // The decoder keeps the original MediaFormat (no KEY_WIDTH/HEIGHT rewrite).
+    BoxWithConstraints(modifier = modifier) {
+        val layerWidth = maxWidth / divisor.toFloat()
+        val layerHeight = maxHeight / divisor.toFloat()
+        val parentWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val parentHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(layerWidth, layerHeight)
+                .graphicsLayer {
+                    // Uniform centered scale keeps the reduced layer edge-to-edge without stretching.
+                    val scale = wallpaperLayerScale(
+                        parentWidthPx,
+                        parentHeightPx,
+                        size.width,
+                        size.height,
+                        divisor,
+                    )
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin.Center
+                },
+        ) {
+            AndroidView(
+                factory = {
+                    TextureView(context).apply {
+                        isOpaque = true
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                surfaceTexture = st
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                if (surfaceTexture === st) surfaceTexture = null
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
                     }
-
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        if (surfaceTexture === st) surfaceTexture = null
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                }
-            }
-        },
-        update = { view -> applyVideoWallpaperBlur(view, blurPercent, blurCache) },
-        modifier = modifier,
-    )
+                },
+                update = { view -> applyVideoWallpaperBlur(view, blurPercent, blurCache, divisor) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
 
 internal class VideoWallpaperBlurCache {
     private var appliedRadiusPx = Float.NaN
 
     /** Returns the blur radius in px to apply, or null when the view already has it. */
-    fun radiusPxToApply(percent: Int, density: Float): Float? {
+    fun radiusPxToApply(percent: Int, density: Float, resolutionDivisor: Int = 1): Float? {
+        val divisor = normalizeWallpaperDivisor(resolutionDivisor)
         val radiusDp = backgroundBlurRadiusDp(percent)
-        val radiusPx = if (radiusDp <= 0f) 0f else radiusDp * density
+        val radiusPx = if (radiusDp <= 0f) 0f else radiusDp * density / divisor
         if (radiusPx == appliedRadiusPx) return null
         appliedRadiusPx = radiusPx
         return radiusPx
@@ -115,8 +178,13 @@ internal fun applyVideoWallpaperBlur(
     view: TextureView,
     percent: Int,
     cache: VideoWallpaperBlurCache,
+    resolutionDivisor: Int = 1,
 ) {
-    val radiusPx = cache.radiusPxToApply(percent, view.resources.displayMetrics.density) ?: return
+    val radiusPx = cache.radiusPxToApply(
+        percent,
+        view.resources.displayMetrics.density,
+        resolutionDivisor,
+    ) ?: return
     val effect = if (radiusPx <= 0f) {
         null
     } else {

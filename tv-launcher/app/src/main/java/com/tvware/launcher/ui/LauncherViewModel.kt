@@ -25,6 +25,7 @@ import com.tvware.launcher.data.MAX_CUSTOM_IMAGE_BYTES
 import com.tvware.launcher.data.MAX_CUSTOM_VIDEO_BYTES
 import com.tvware.launcher.data.backgroundMediaKindName
 import com.tvware.launcher.data.detectBackgroundMediaKind
+import com.tvware.launcher.data.WallpaperControls
 import com.tvware.launcher.data.isSupportedVideoWallpaper
 import com.tvware.launcher.data.LyricLine
 import com.tvware.launcher.data.LyricSyllable
@@ -271,18 +272,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .map { Triple(it.backgroundMode, it.customBackgroundPath, it.backgroundBlurPercent) }
                 .distinctUntilChanged()
                 .collect { (mode, path, _) ->
-                    val file = path?.takeIf { mode == BackgroundMode.CUSTOM_FILE && it.isNotBlank() }?.let(::File)
-                    customBackground.value = if (file != null && file.isFile) {
-                        val kind = withContext(Dispatchers.IO) { detectBackgroundMediaKind(file) }
-                        val bitmap = if (kind == BackgroundMediaKind.IMAGE) {
+                    val storedPath = path?.takeIf { it.isNotBlank() }
+                    val storedFile = storedPath?.let(::File)?.takeIf { it.isFile }
+                    val storedKind = storedFile?.let { file ->
+                        withContext(Dispatchers.IO) { detectBackgroundMediaKind(file) }
+                    } ?: BackgroundMediaKind.NONE
+                    WallpaperControls.syncCurrentVideo(app, storedPath, storedKind)
+                    val file = storedFile?.takeIf { mode == BackgroundMode.CUSTOM_FILE }
+                    customBackground.value = if (file != null) {
+                        val bitmap = if (storedKind == BackgroundMediaKind.IMAGE) {
                             iconCache.loadCustomBackground(file.absolutePath)
                         } else {
                             null
                         }
-                        BackgroundPreview(bitmap = bitmap, kind = if (bitmap == null && kind == BackgroundMediaKind.IMAGE) {
+                        BackgroundPreview(bitmap = bitmap, kind = if (bitmap == null && storedKind == BackgroundMediaKind.IMAGE) {
                             BackgroundMediaKind.NONE
                         } else {
-                            kind
+                            storedKind
                         })
                     } else {
                         BackgroundPreview()
@@ -441,6 +447,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 preferences.settingsFlow.first().customBackgroundPath?.let { File(it).isFile } == true
             ) {
                 preferences.setBackgroundMode(mode)
+                WallpaperControls.onBackgroundModeChanged(app, mode)
             }
         }
     }
@@ -708,6 +715,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
             if (iconCache.loadCustomBackground(target.absolutePath) == null) throw IOException()
             preferences.setCustomBackgroundPath(target.absolutePath)
+            WallpaperControls.onCustomBackgroundChanged(
+                app,
+                target.absolutePath,
+                BackgroundMediaKind.IMAGE,
+            )
             committed = true
             removeBackground(old)
         } finally {
@@ -718,6 +730,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun clearCustomBackground() = editBackground {
         val old = preferences.settingsFlow.first().customBackgroundPath
         preferences.setCustomBackgroundPath(null)
+        WallpaperControls.onCustomBackgroundChanged(app, null, BackgroundMediaKind.NONE)
         removeBackground(old)
     }
 
@@ -763,6 +776,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             var committed = false
             try {
                 preferences.setCustomBackgroundPath(target.absolutePath)
+                WallpaperControls.onCustomBackgroundChanged(app, target.absolutePath, kind)
                 committed = true
                 removeBackground(old)
                 true
@@ -833,6 +847,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val hasFile = preferences.settingsFlow.first().customBackgroundPath?.let { File(it).isFile } == true
                 if (mode != BackgroundMode.CUSTOM_FILE || hasFile) {
                     preferences.setBackgroundMode(mode)
+                    WallpaperControls.onBackgroundModeChanged(app, mode)
                 }
             }
             patch.backgroundBlurPercent?.let { preferences.setBackgroundBlurPercent(it) }
@@ -864,6 +879,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             backgroundLock.withLock {
                 val old = preferences.settingsFlow.first().customBackgroundPath
                 preferences.setCustomBackgroundPath(null)
+                WallpaperControls.onCustomBackgroundChanged(app, null, BackgroundMediaKind.NONE)
                 removeBackground(old)
             }
         }
