@@ -79,7 +79,7 @@ jobs:
           fi
           certs="$("$apksigner_path" verify --print-certs "$apk")"
           printf '%s\n' "$certs"
-          mapfile -t signer_hashes < <(printf '%s\n' "$certs" | sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')
+          mapfile -t signer_hashes < <(printf '%s\n' "$certs" | sed -nE 's/^(Signer #[0-9]+|V2 Signer:) certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]')
           if [[ ${#signer_hashes[@]} -ne 1 || "${signer_hashes[0]}" != "$expected_sha256" ]]; then
             printf '%s\n' 'Release APK signing certificate SHA-256 does not match the fork key.' >&2
             exit 1
