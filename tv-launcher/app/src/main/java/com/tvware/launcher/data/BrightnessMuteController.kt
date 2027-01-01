@@ -55,7 +55,25 @@ class BrightnessMuteController(context: Context) {
     private var diagnosticMuteSliderOpens: Int =
         preferences.getInt(KEY_DIAG_MUTE_SLIDER_OPENS, 0)
     private var diagnosticSystemMuted: Boolean = readSystemMuted()
-    private val gainTracker = GainControlTracker()
+    private val gainAudio = object : GainAudioBridge {
+        override fun applyGain(db10: Int): Boolean = AudioGainController.applyGain(db10)
+
+        override fun release() {
+            AudioGainController.release()
+        }
+
+        override fun isError(): Boolean =
+            AudioGainController.state.value.phase == AudioGainPhase.ERROR
+
+        override fun errorHint(): String = gainErrorHint(AudioGainController.state.value)
+
+        override fun getAttachGuard(): (() -> Boolean)? = AudioGainController.canAttachEffect
+
+        override fun setAttachGuard(guard: (() -> Boolean)?) {
+            AudioGainController.canAttachEffect = guard
+        }
+    }
+    private val gainCoordinator = GainControlCoordinator(gainAudio) { hint -> handleGainFailure(hint) }
     private val gainLostCallback: () -> Unit = { onGainControlLost() }
     private val gainStateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var gainStateJob: Job? = null
@@ -98,6 +116,7 @@ class BrightnessMuteController(context: Context) {
 
     private val sliderIdleRunnable = Runnable {
         if (engine.onSliderIdleTimeout(SystemClock.uptimeMillis())) {
+            gainCoordinator.onPanelClosed()
             syncAfterEvent()
         }
     }
@@ -130,11 +149,23 @@ class BrightnessMuteController(context: Context) {
         }
         val now = SystemClock.uptimeMillis()
         val wasSliderOpen = engine.sliderVisible
+        val gainAdjustDown = event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 &&
+            (keyCode == KEYCODE_DPAD_LEFT || keyCode == KEYCODE_DPAD_RIGHT) &&
+            wasSliderOpen &&
+            engine.panelItem == ControlPanelItem.GAIN
+        val gainOkDown = event.action == KeyEvent.ACTION_DOWN &&
+            (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
+            wasSliderOpen &&
+            engine.panelItem == ControlPanelItem.GAIN
         val decision = when (event.action) {
             KeyEvent.ACTION_DOWN -> engine.onKeyDown(keyCode, now, event.repeatCount)
             KeyEvent.ACTION_UP -> engine.onKeyUp(keyCode, now)
             else -> GestureKeyDecision.IGNORE
         }
+        if (gainAdjustDown) gainCoordinator.onExplicitAdjustmentStarted()
+        if (gainOkDown && engine.gainDb10 == 0) gainCoordinator.clearError()
+        if (wasSliderOpen && !engine.sliderVisible) gainCoordinator.onPanelClosed()
         if (isMuteKey && !wasSliderOpen && engine.sliderVisible) {
             diagnosticMuteSliderOpens++
             persistDiagnosticCounters()
@@ -163,6 +194,7 @@ class BrightnessMuteController(context: Context) {
         preferences.edit().putBoolean(KEY_ENABLED, enabled).apply()
         cancelAllTimers()
         engine.setEnabled(enabled, SystemClock.uptimeMillis())
+        if (!enabled) gainCoordinator.onPanelClosed()
         reconcileGain(explicit = false)
         publishOverlay()
         if (engine.indicatorVisible) scheduleIndicatorHide()
@@ -171,6 +203,7 @@ class BrightnessMuteController(context: Context) {
     fun resetToFull() {
         cancelAllTimers()
         engine.resetToFull(SystemClock.uptimeMillis(), showIndicator = true)
+        gainCoordinator.onPanelClosed()
         reconcileGain(explicit = false)
         publishOverlay()
         scheduleIndicatorHide()
@@ -216,9 +249,9 @@ class BrightnessMuteController(context: Context) {
         writer.println("  mute_slider_opens=${ui.diagnosticMuteSliderOpens}")
         writer.println("  panel_item=${ui.panelItem.key}")
         writer.println("  gain_db10=${ui.gainDb10}")
-        writer.println("  gain_ramp_target_db10=${gainTracker.rampTargetDb10}")
-        writer.println("  gain_confirmed_db10=${gainTracker.confirmedDb10}")
-        writer.println("  gain_error=${gainTracker.errorHint ?: "none"}")
+        writer.println("  gain_ramp_target_db10=${gainCoordinator.rampTargetDb10}")
+        writer.println("  gain_confirmed_db10=${gainCoordinator.confirmedDb10}")
+        writer.println("  gain_error=${gainCoordinator.errorHint ?: "none"}")
     }
 
     private fun persistDiagnosticCounters() {
@@ -263,14 +296,12 @@ class BrightnessMuteController(context: Context) {
             AudioGainPhase.ERROR -> {
                 val current = AudioGainController.state.value
                 if (current.phase == AudioGainPhase.ERROR) {
-                    handleGainFailure(gainErrorHint(current))
+                    gainCoordinator.onAudioError(gainErrorHint(current))
                 }
             }
-            AudioGainPhase.RAMPING -> gainTracker.onRamping(state.appliedDb10)
-            AudioGainPhase.ACTIVE -> gainTracker.onActive(state.appliedDb10)
-            AudioGainPhase.IDLE -> {
-                if (gainTracker.onIdle()) handleGainFailure(GAIN_ERROR_HINT)
-            }
+            AudioGainPhase.RAMPING -> gainCoordinator.onAudioRamping(state.appliedDb10)
+            AudioGainPhase.ACTIVE -> gainCoordinator.onAudioActive(state.appliedDb10)
+            AudioGainPhase.IDLE -> gainCoordinator.onAudioIdle()
         }
     }
 
@@ -285,15 +316,15 @@ class BrightnessMuteController(context: Context) {
 
     private fun handleGainControlLost(generation: Int) {
         if (generation != sessionGeneration) return
-        handleGainFailure(GAIN_CONTROL_LOST_HINT)
+        gainCoordinator.onControlLost()
     }
 
-    private fun handleGainFailure(hint: String) {
+    private fun handleGainFailure(@Suppress("UNUSED_PARAMETER") hint: String) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { handleGainFailure(hint) }
             return
         }
-        gainTracker.onError(hint)
+        gainCoordinator.updateAdjustmentActive(false)
         val now = SystemClock.uptimeMillis()
         if (engine.panelItem == ControlPanelItem.GAIN) {
             mainHandler.removeCallbacks(repeatRunnable)
@@ -312,42 +343,19 @@ class BrightnessMuteController(context: Context) {
         return if (controlLost) GAIN_CONTROL_LOST_HINT else GAIN_ERROR_HINT
     }
 
-    private fun applyAudioGain(targetDb10: Int, explicit: Boolean): Boolean =
-        applyGainWithAttachGuard(
-            targetDb10 = targetDb10,
-            allowAttach = explicit,
-            getGuard = { AudioGainController.canAttachEffect },
-            setGuard = { AudioGainController.canAttachEffect = it },
-            apply = { db10 ->
-                runCatching { AudioGainController.applyGain(db10) }.getOrDefault(false)
-            },
-        )
-
     private fun reconcileGain(explicit: Boolean) {
-        val target = engine.gainDb10
-        if (!gainTracker.shouldApply(target, explicit)) return
-        if (explicit) gainTracker.beginExplicitAttempt()
-        val audioState = AudioGainController.state.value
-        if (!explicit && audioState.phase == AudioGainPhase.ERROR) {
-            handleGainFailure(gainErrorHint(audioState))
-            return
-        }
-        if (applyAudioGain(target, explicit)) {
-            gainTracker.onApplyAccepted(target)
-        } else {
-            handleGainFailure(gainErrorHint(AudioGainController.state.value))
-        }
+        val holdActive = engine.sliderVisible &&
+            engine.panelItem == ControlPanelItem.GAIN &&
+            engine.activeSliderKey != null
+        gainCoordinator.updateAdjustmentActive(holdActive)
+        gainCoordinator.reconcile(engine.gainDb10, explicit)
     }
 
     private fun releaseGain() {
         if (AudioGainController.onControlLost == gainLostCallback) {
             AudioGainController.onControlLost = null
         }
-        gainTracker.reset()
-        // AudioGainController already aborted/released its own effect on ERROR; release() would wipe it.
-        if (AudioGainController.state.value.phase != AudioGainPhase.ERROR) {
-            runCatching { AudioGainController.release() }
-        }
+        gainCoordinator.release()
     }
 
     private fun readSystemMuted(): Boolean {
@@ -421,7 +429,7 @@ class BrightnessMuteController(context: Context) {
             diagnosticMuteShortMutes = diagnosticMuteShortMutes,
             diagnosticMuteSliderOpens = diagnosticMuteSliderOpens,
             diagnosticSystemMuted = diagnosticSystemMuted,
-            panelHint = gainTracker.errorHint ?: ui.panelHint,
+            panelHint = controlPanelHintFor(ui, gainCoordinator.errorHint),
         )
     }
 

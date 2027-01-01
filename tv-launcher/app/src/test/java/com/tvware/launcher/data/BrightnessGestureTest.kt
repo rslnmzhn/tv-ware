@@ -355,6 +355,72 @@ class BrightnessGestureTest {
         }
     }
 
+    private class FakeGainAudio : GainAudioBridge {
+        var attached: Boolean = false
+        var error: Boolean = false
+        var errorText: String = GAIN_ERROR_HINT
+        var guard: (() -> Boolean)? = null
+        var guardDuringCall: (() -> Boolean)? = null
+        var lastGuardAllowed: Boolean = false
+        var syncIdleOnZero: Boolean = true
+        var syncErrorDuringApply: String? = null
+        var returnTrueOnSyncError: Boolean = true
+        var coordinator: GainControlCoordinator? = null
+        val calls = mutableListOf<Int>()
+        val events = mutableListOf<String>()
+        var releaseCalls: Int = 0
+
+        override fun applyGain(db10: Int): Boolean {
+            calls += db10
+            events += "applyStart:$db10"
+            guardDuringCall = guard
+            lastGuardAllowed = guard?.invoke() == true
+            syncErrorDuringApply?.let { hint ->
+                error = true
+                errorText = hint
+                events += "emitError:$hint"
+                coordinator?.onAudioError(hint)
+                events += "applyEnd:$db10"
+                return returnTrueOnSyncError
+            }
+            if (db10 == 0) {
+                if (attached) attached = false
+                if (syncIdleOnZero) {
+                    events += "emitIdle"
+                    coordinator?.onAudioIdle()
+                }
+                events += "applyEnd:$db10"
+                return true
+            }
+            if (!attached) {
+                if (!lastGuardAllowed) {
+                    error = true
+                    errorText = GAIN_ERROR_HINT
+                    events += "applyEnd:$db10"
+                    return false
+                }
+                attached = true
+            }
+            events += "applyEnd:$db10"
+            return true
+        }
+
+        override fun release() {
+            releaseCalls++
+            attached = false
+        }
+
+        override fun isError(): Boolean = error
+
+        override fun errorHint(): String = errorText
+
+        override fun getAttachGuard(): (() -> Boolean)? = guard
+
+        override fun setAttachGuard(guard: (() -> Boolean)?) {
+            this.guard = guard
+        }
+    }
+
     private fun press(engine: BrightnessGestureEngine, key: Int, atMs: Long): GestureKeyDecision {
         val down = engine.onKeyDown(key, atMs, 0)
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(key, atMs + 30))
@@ -932,8 +998,7 @@ class BrightnessGestureTest {
         val tracker = GainControlTracker()
         assertTrue(tracker.shouldApply(120, explicit = true))
         assertTrue(tracker.shouldApply(120, explicit = false))
-        tracker.beginExplicitAttempt()
-        tracker.onApplyAccepted(120)
+        tracker.beginApply(120, explicit = true)
         assertEquals(120, tracker.rampTargetDb10)
         assertEquals(0, tracker.confirmedDb10)
         assertFalse(tracker.shouldApply(120, explicit = true))
@@ -946,7 +1011,7 @@ class BrightnessGestureTest {
 
         // A new target during a ramp is separate from the last confirmed value.
         assertTrue(tracker.shouldApply(180, explicit = false))
-        tracker.onApplyAccepted(180)
+        tracker.beginApply(180, explicit = false)
         assertEquals(180, tracker.rampTargetDb10)
         assertEquals(120, tracker.confirmedDb10)
         tracker.onActive(180)
@@ -956,8 +1021,7 @@ class BrightnessGestureTest {
     @Test
     fun gainTrackerResetsOnRefusalAsyncErrorAndUnexpectedIdleWithoutAutoRetry() {
         val tracker = GainControlTracker()
-        tracker.beginExplicitAttempt()
-        tracker.onApplyAccepted(180)
+        tracker.beginApply(180, explicit = true)
         tracker.onActive(180)
 
         // Async ERROR resets actual UI bookkeeping and refuses automatic re-apply.
@@ -968,20 +1032,19 @@ class BrightnessGestureTest {
         assertFalse(tracker.shouldApply(180, explicit = false))
         assertFalse(tracker.shouldApply(180, explicit = false))
         assertTrue(tracker.shouldApply(180, explicit = true))
-        tracker.beginExplicitAttempt()
+        tracker.beginApply(180, explicit = true)
         assertEquals(null, tracker.errorHint)
 
         // Synchronous refusal resets target and confirmed as well.
-        tracker.onApplyAccepted(90)
+        tracker.beginApply(90, explicit = false)
         tracker.onActive(90)
-        tracker.onApplyRefused(GAIN_CONTROL_LOST_HINT)
+        tracker.onError(GAIN_CONTROL_LOST_HINT)
         assertEquals(0, tracker.rampTargetDb10)
         assertEquals(0, tracker.confirmedDb10)
         assertEquals(GAIN_CONTROL_LOST_HINT, tracker.errorHint)
 
         // Unexpected IDLE while a target is active is an error, not a silent success.
-        tracker.beginExplicitAttempt()
-        tracker.onApplyAccepted(30)
+        tracker.beginApply(30, explicit = true)
         assertTrue(tracker.onIdle())
         assertEquals(0, tracker.rampTargetDb10)
         assertEquals(0, tracker.confirmedDb10)
@@ -1071,6 +1134,217 @@ class BrightnessGestureTest {
         )
         assertTrue(seen === previous)
         assertTrue(guard === previous)
+    }
+
+    @Test
+    fun syncIdleDuringApplyZeroRecordsExpectedTargetAndDelayedIdleIsSafe() {
+        val failures = mutableListOf<String>()
+        val audio = FakeGainAudio()
+        val coordinator = GainControlCoordinator(audio) { failures += it }
+        audio.coordinator = coordinator
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(120, explicit = true))
+        assertEquals(120, coordinator.rampTargetDb10)
+        assertEquals(0, coordinator.confirmedDb10)
+        assertTrue(audio.attached)
+
+        // applyGain(0) emits IDLE on Main.immediate BEFORE returning true.
+        assertTrue(coordinator.reconcile(0, explicit = true))
+        val zeroStart = audio.events.indexOf("applyStart:0")
+        val emitIdle = audio.events.indexOf("emitIdle")
+        val zeroEnd = audio.events.indexOf("applyEnd:0")
+        assertTrue(zeroStart >= 0 && emitIdle == zeroStart + 1 && zeroEnd == emitIdle + 1)
+        assertEquals(0, coordinator.rampTargetDb10)
+        assertEquals(0, coordinator.confirmedDb10)
+        assertEquals(null, coordinator.errorHint)
+        assertTrue(failures.isEmpty())
+        assertFalse(audio.attached)
+
+        // Delayed IDLE for target 0 also must not be treated as an unexpected loss.
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(50, explicit = true))
+        assertTrue(audio.attached)
+        audio.syncIdleOnZero = false
+        assertTrue(coordinator.reconcile(0, explicit = true))
+        assertEquals(0, coordinator.rampTargetDb10)
+        assertEquals(null, coordinator.errorHint)
+        assertFalse(coordinator.onAudioIdle())
+        assertEquals(null, coordinator.errorHint)
+        assertTrue(failures.isEmpty())
+
+        // A delayed IDLE while a nonzero target is expected is an error and stops auto-retry.
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(40, explicit = true))
+        audio.attached = false
+        assertTrue(coordinator.onAudioIdle())
+        assertEquals(GAIN_ERROR_HINT, coordinator.errorHint)
+        assertEquals(1, failures.size)
+        assertEquals(0, coordinator.rampTargetDb10)
+        assertEquals(0, coordinator.confirmedDb10)
+        val callsBeforeRetry = audio.calls.size
+        assertFalse(coordinator.reconcile(40, explicit = false))
+        assertEquals(callsBeforeRetry, audio.calls.size)
+    }
+
+    @Test
+    fun syncRefusalAndSynchronousErrorResetZeroWithoutOverwritingError() {
+        val failures = mutableListOf<String>()
+        val audio = FakeGainAudio()
+        val coordinator = GainControlCoordinator(audio) { failures += it }
+        audio.coordinator = coordinator
+
+        // Refusal without a hold/guard resets target to 0, records error, no auto-retry.
+        assertFalse(coordinator.reconcile(40, explicit = false))
+        assertEquals(0, coordinator.rampTargetDb10)
+        assertEquals(0, coordinator.confirmedDb10)
+        assertEquals(GAIN_ERROR_HINT, coordinator.errorHint)
+        assertEquals(listOf("applyStart:40", "applyEnd:40"), audio.events)
+        assertEquals(1, failures.size)
+        assertTrue(audio.guardDuringCall == null)
+        val callsAfterRefusal = audio.calls.size
+        assertFalse(coordinator.reconcile(40, explicit = false))
+        assertEquals(callsAfterRefusal, audio.calls.size)
+
+        // Explicit retry clears the error and applies with a temporary guard.
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(40, explicit = true))
+        assertEquals(null, coordinator.errorHint)
+        assertTrue(audio.attached)
+        assertTrue(audio.guard == null)
+
+        // A synchronous ERROR raised during applyGain must survive the true return and restore.
+        audio.syncErrorDuringApply = GAIN_CONTROL_LOST_HINT
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertFalse(coordinator.reconcile(80, explicit = true))
+        assertEquals(GAIN_CONTROL_LOST_HINT, coordinator.errorHint)
+        assertEquals(2, failures.size)
+        assertEquals(GAIN_CONTROL_LOST_HINT, failures.last())
+        assertEquals(0, coordinator.rampTargetDb10)
+        assertEquals(0, coordinator.confirmedDb10)
+        assertTrue(audio.guard == null)
+    }
+
+    @Test
+    fun repeatReattachesThroughZeroOnlyDuringSameExplicitHoldBothDirections() {
+        for (direction in listOf(1, -1)) {
+            val failures = mutableListOf<String>()
+            val audio = FakeGainAudio()
+            val coordinator = GainControlCoordinator(audio) { failures += it }
+            audio.coordinator = coordinator
+            coordinator.onExplicitAdjustmentStarted()
+            coordinator.updateAdjustmentActive(true)
+            assertTrue(coordinator.reconcile(direction, explicit = true))
+            assertTrue(audio.attached)
+            assertTrue(audio.guard == null)
+
+            // Repeat hits 0: applyGain(0) releases the backend and emits IDLE synchronously.
+            assertTrue(coordinator.reconcile(0, explicit = false))
+            assertFalse(audio.attached)
+            assertEquals(null, coordinator.errorHint)
+            assertEquals(0, coordinator.rampTargetDb10)
+
+            // The next repeat in the SAME continued hold may re-attach, with guard scoped to call.
+            assertTrue(coordinator.reconcile(direction, explicit = false))
+            assertTrue(audio.guardDuringCall != null)
+            assertTrue(audio.lastGuardAllowed)
+            assertTrue(audio.attached)
+            assertTrue(audio.guard == null)
+            assertTrue(failures.isEmpty())
+        }
+    }
+
+    @Test
+    fun repeatNeverReattachesAfterErrorReleaseOkCloseSwitchOrDisconnect() {
+        // Error during the hold disarms re-attachment even if the key still looks held.
+        run {
+            val failures = mutableListOf<String>()
+            val audio = FakeGainAudio()
+            val coordinator = GainControlCoordinator(audio) { failures += it }
+            audio.coordinator = coordinator
+            coordinator.onExplicitAdjustmentStarted()
+            coordinator.updateAdjustmentActive(true)
+            assertTrue(coordinator.reconcile(1, explicit = true))
+            audio.attached = false
+            coordinator.onAudioError(GAIN_ERROR_HINT)
+            assertEquals(GAIN_ERROR_HINT, coordinator.errorHint)
+            coordinator.updateAdjustmentActive(true)
+            val callsBefore = audio.calls.size
+            assertFalse(coordinator.reconcile(2, explicit = false))
+            assertEquals(callsBefore, audio.calls.size)
+            assertFalse(audio.attached)
+        }
+
+        for (interruption in listOf("release", "ok", "close", "switch", "disconnect")) {
+            val failures = mutableListOf<String>()
+            val audio = FakeGainAudio()
+            val coordinator = GainControlCoordinator(audio) { failures += it }
+            audio.coordinator = coordinator
+            coordinator.onExplicitAdjustmentStarted()
+            coordinator.updateAdjustmentActive(true)
+            assertTrue(coordinator.reconcile(1, explicit = true))
+            assertTrue(audio.attached)
+            audio.attached = false
+            when (interruption) {
+                "release", "ok", "close", "switch" -> coordinator.updateAdjustmentActive(false)
+                "disconnect" -> coordinator.release()
+            }
+            val callsBefore = audio.calls.size
+            assertFalse(coordinator.reconcile(2, explicit = false))
+            assertEquals(callsBefore + 1, audio.calls.size)
+            assertTrue(audio.guardDuringCall == null)
+            assertFalse(audio.lastGuardAllowed)
+            assertFalse(audio.attached)
+            assertTrue(coordinator.errorHint != null)
+            assertTrue(failures.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun gainErrorHintOnlyShownOnGainAndClearedByCloseOrReset() {
+        val gainUi = BrightnessGestureUiState(
+            panelItem = ControlPanelItem.GAIN,
+            panelHint = "normal",
+            sliderVisible = true,
+        )
+        val brightnessUi = BrightnessGestureUiState(
+            panelItem = ControlPanelItem.BRIGHTNESS,
+            panelHint = "normal",
+            sliderVisible = true,
+        )
+        assertEquals(GAIN_ERROR_HINT, controlPanelHintFor(gainUi, GAIN_ERROR_HINT))
+        assertEquals("normal", controlPanelHintFor(brightnessUi, GAIN_ERROR_HINT))
+        assertEquals("normal", controlPanelHintFor(gainUi, null))
+        assertEquals("normal", controlPanelHintFor(gainUi.copy(sliderVisible = false), GAIN_ERROR_HINT))
+
+        val failures = mutableListOf<String>()
+        val audio = FakeGainAudio()
+        val coordinator = GainControlCoordinator(audio) { failures += it }
+        audio.coordinator = coordinator
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(20, explicit = true))
+        coordinator.onAudioError(GAIN_ERROR_HINT)
+        assertTrue(coordinator.errorHint != null)
+        coordinator.onPanelClosed()
+        assertEquals(null, coordinator.errorHint)
+        audio.attached = false
+        val callsBefore = audio.calls.size
+        assertFalse(coordinator.reconcile(40, explicit = false))
+        assertEquals(callsBefore + 1, audio.calls.size)
+        assertTrue(audio.guardDuringCall == null)
+        assertFalse(audio.attached)
+
+        coordinator.onExplicitAdjustmentStarted()
+        coordinator.updateAdjustmentActive(true)
+        assertTrue(coordinator.reconcile(20, explicit = true))
+        coordinator.onAudioError(GAIN_ERROR_HINT)
+        coordinator.clearError()
+        assertEquals(null, coordinator.errorHint)
     }
 
     @Test

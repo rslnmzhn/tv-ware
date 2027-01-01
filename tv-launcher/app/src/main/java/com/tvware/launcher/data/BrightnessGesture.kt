@@ -62,9 +62,9 @@ internal fun formatGainDb(db10: Int): String {
 }
 
 /**
- * Pure bookkeeping for the global audio gain. [rampTargetDb10] is the last target accepted by
- * AudioGainController, while [confirmedDb10] is the actual applied value reported by its state.
- * Any refusal/error clears both and records a sticky error until an explicit user retry.
+ * Pure bookkeeping for the global audio gain. [rampTargetDb10] is the expected/last target
+ * requested from AudioGainController, while [confirmedDb10] is the actual applied value reported
+ * by its state. Any refusal/error clears both and records a sticky error until an explicit retry.
  */
 internal class GainControlTracker {
     var rampTargetDb10: Int = 0
@@ -80,16 +80,14 @@ internal class GainControlTracker {
         return true
     }
 
-    fun beginExplicitAttempt() {
-        errorHint = null
-    }
-
-    fun onApplyAccepted(targetDb10: Int) {
+    /** Must run BEFORE applyGain: Main.immediate can deliver a synchronous state callback first. */
+    fun beginApply(targetDb10: Int, explicit: Boolean) {
+        if (explicit) errorHint = null
         rampTargetDb10 = targetDb10
     }
 
-    fun onApplyRefused(hint: String) {
-        fail(hint)
+    fun clearError() {
+        errorHint = null
     }
 
     fun onRamping(appliedDb10: Int) {
@@ -122,7 +120,123 @@ internal class GainControlTracker {
     private fun fail(hint: String) {
         rampTargetDb10 = 0
         confirmedDb10 = 0
-        errorHint = hint
+        val existing = errorHint
+        errorHint = when {
+            existing == null -> hint
+            hint == GAIN_CONTROL_LOST_HINT -> hint
+            else -> existing
+        }
+    }
+}
+
+internal interface GainAudioBridge {
+    fun applyGain(db10: Int): Boolean
+    fun release()
+    fun isError(): Boolean
+    fun errorHint(): String
+    fun getAttachGuard(): (() -> Boolean)?
+    fun setAttachGuard(guard: (() -> Boolean)?)
+}
+
+/**
+ * Pure gain coordination used by BrightnessMuteController and testable with a fake audio bridge.
+ * Re-attachment during repeats is allowed only while the same explicit adjustment hold is active
+ * and no error occurred; release, OK, close, item change and disconnect all clear that hold.
+ */
+internal class GainControlCoordinator(
+    private val audio: GainAudioBridge,
+    private val onFailure: (String) -> Unit,
+) {
+    private val tracker = GainControlTracker()
+    private var holdAttachArmed = false
+    private var adjustmentActive = false
+
+    val rampTargetDb10: Int get() = tracker.rampTargetDb10
+    val confirmedDb10: Int get() = tracker.confirmedDb10
+    val errorHint: String? get() = tracker.errorHint
+
+    fun onExplicitAdjustmentStarted() {
+        holdAttachArmed = true
+        adjustmentActive = true
+    }
+
+    fun updateAdjustmentActive(active: Boolean) {
+        adjustmentActive = active
+        if (!active) holdAttachArmed = false
+    }
+
+    fun clearError() {
+        tracker.clearError()
+    }
+
+    fun reconcile(targetDb10: Int, explicit: Boolean): Boolean {
+        if (!tracker.shouldApply(targetDb10, explicit)) return false
+        if (!explicit && audio.isError()) {
+            fail(tracker.errorHint ?: audio.errorHint())
+            return false
+        }
+        val allowAttach = explicit ||
+            (holdAttachArmed && adjustmentActive && tracker.errorHint == null)
+        // Record the expected target before the call: synchronous IDLE for 0 must see target 0.
+        tracker.beginApply(targetDb10, explicit)
+        val accepted = applyGainWithAttachGuard(
+            targetDb10 = targetDb10,
+            allowAttach = allowAttach,
+            getGuard = audio::getAttachGuard,
+            setGuard = audio::setAttachGuard,
+            apply = audio::applyGain,
+        )
+        val synchronousError = tracker.errorHint
+        if (!accepted) {
+            if (synchronousError != null) return false
+            fail(audio.errorHint())
+            return false
+        }
+        // Never overwrite an error raised by a synchronous state/control-lost callback.
+        if (synchronousError != null) return false
+        return true
+    }
+
+    fun onAudioRamping(appliedDb10: Int) {
+        tracker.onRamping(appliedDb10)
+    }
+
+    fun onAudioActive(appliedDb10: Int) {
+        tracker.onActive(appliedDb10)
+    }
+
+    fun onAudioIdle(): Boolean {
+        val unexpected = tracker.onIdle()
+        if (unexpected) fail(tracker.errorHint ?: GAIN_ERROR_HINT)
+        return unexpected
+    }
+
+    fun onAudioError(hint: String) {
+        fail(tracker.errorHint ?: hint)
+    }
+
+    fun onControlLost() {
+        fail(tracker.errorHint ?: GAIN_CONTROL_LOST_HINT)
+    }
+
+    fun onPanelClosed() {
+        holdAttachArmed = false
+        adjustmentActive = false
+        tracker.clearError()
+    }
+
+    fun release() {
+        tracker.reset()
+        holdAttachArmed = false
+        adjustmentActive = false
+        // AudioGainController already aborted/released on ERROR; release() would wipe ERROR.
+        if (!audio.isError()) runCatching { audio.release() }
+    }
+
+    private fun fail(hint: String) {
+        tracker.onError(hint)
+        holdAttachArmed = false
+        onFailure(tracker.errorHint ?: hint)
     }
 }
 
@@ -142,6 +256,15 @@ internal fun applyGainWithAttachGuard(
     } finally {
         setGuard(previous)
     }
+}
+
+internal fun controlPanelHintFor(
+    ui: BrightnessGestureUiState,
+    gainErrorHint: String?,
+): String? = if (ui.sliderVisible && ui.panelItem == ControlPanelItem.GAIN && gainErrorHint != null) {
+    gainErrorHint
+} else {
+    ui.panelHint
 }
 
 internal fun isBrightnessSliderAdjustKey(keyCode: Int): Boolean =
