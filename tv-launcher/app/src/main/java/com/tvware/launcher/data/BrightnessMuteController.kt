@@ -1,5 +1,8 @@
 package com.tvware.launcher.data
 
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -12,6 +15,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
+import com.tvware.launcher.BluetoothPermissionActivity
 import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.sleep.SleepTimerAccessibilityService
 import java.io.IOException
@@ -39,7 +43,7 @@ import kotlinx.coroutines.launch
  */
 class BrightnessMuteController(context: Context) {
     private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val preferences = appContext.getSharedPreferences(BrightnessMutePrefs.NAME, Context.MODE_PRIVATE)
     private val launcherPreferences = LauncherPreferences(appContext)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -54,11 +58,108 @@ class BrightnessMuteController(context: Context) {
             runCatching { WallpaperControls.select(appContext, item, index) }
         }
     }
-    private val engine = BrightnessGestureEngine(
+    private val savedLastPanelKey = preferences.getString(BrightnessMutePrefs.LAST_PANEL_ITEM, null)
+    private val restoredSelection = restorePanelSelection(
+        savedLastPanelKey,
+        preferences.getString(BrightnessMutePrefs.LAST_QUALITY_SCALE, null),
+    )
+    private var localBlurPercent = 0
+    private val blurSource = object : BlurControlSource {
+        override fun get(): Int = localBlurPercent
+
+        override fun set(percent: Int) {
+            localBlurPercent = percent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        }
+    }
+    private var bluetoothPermissionBlocked: Boolean =
+        preferences.getBoolean(KEY_BLUETOOTH_PERMISSION_BLOCKED, false)
+    private val bluetoothManager = appContext.getSystemService(BluetoothManager::class.java)
+    private val bluetoothSource: BluetoothPanelSource = object : BluetoothPanelSource {
+        override fun hasPermission(): Boolean {
+            val granted = appContext.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted && bluetoothPermissionBlocked) setBluetoothPermissionBlocked(false)
+            return granted
+        }
+
+        override fun isPermissionBlocked(): Boolean =
+            bluetoothPermissionBlocked && !hasPermission()
+
+        override fun isAdapterEnabled(): Boolean {
+            if (!hasPermission()) return false
+            return runCatching { bluetoothAdapter()?.isEnabled == true }.getOrDefault(false)
+        }
+
+        override fun bondedDevices(): List<BluetoothDeviceOption> {
+            if (!hasPermission()) return emptyList()
+            val adapter = bluetoothAdapter() ?: return emptyList()
+            if (runCatching { adapter.isEnabled }.getOrDefault(false) != true) return emptyList()
+            val bonded = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
+            return bonded.map { device ->
+                BluetoothDeviceOption(
+                    address = runCatching { device.address }.getOrNull().orEmpty(),
+                    label = runCatching { device.name }.getOrNull().orEmpty(),
+                )
+            }
+        }
+
+        override fun requestPermission() {
+            BluetoothPermissionResult.setListener { outcome ->
+                setBluetoothPermissionBlocked(outcome == BluetoothPermissionOutcome.BLOCKED)
+                engine.onBluetoothPermissionResult()
+                val now = SystemClock.uptimeMillis()
+                when (outcome) {
+                    BluetoothPermissionOutcome.GRANTED -> Unit
+                    BluetoothPermissionOutcome.DENIED -> {
+                        engine.showStatus(BLUETOOTH_PERMISSION_DENIED_HINT, now)
+                        showShortToast(BLUETOOTH_PERMISSION_DENIED_HINT)
+                    }
+                    BluetoothPermissionOutcome.BLOCKED -> {
+                        engine.showStatus(BLUETOOTH_PERMISSION_BLOCKED_HINT, now)
+                        showShortToast(BLUETOOTH_PERMISSION_BLOCKED_HINT)
+                    }
+                }
+                publishOverlay()
+                if (outcome != BluetoothPermissionOutcome.GRANTED) scheduleStatusHide()
+            }
+            val launched = runCatching {
+                appContext.startActivity(
+                    Intent(appContext, BluetoothPermissionActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    },
+                )
+            }.isSuccess
+            if (!launched) {
+                BluetoothPermissionResult.clear()
+                val now = SystemClock.uptimeMillis()
+                engine.showStatus(BLUETOOTH_PERMISSION_DENIED_HINT, now)
+                showShortToast(BLUETOOTH_PERMISSION_DENIED_HINT)
+                publishOverlay()
+                scheduleStatusHide()
+            }
+        }
+
+        override fun openSystemSettings(): Boolean {
+            val opened = launchBluetoothSettings()
+            if (!opened) showShortToast(BLUETOOTH_OPEN_FAILED_HINT)
+            return opened
+        }
+    }
+    private fun bluetoothAdapter(): BluetoothAdapter? = runCatching { bluetoothManager?.adapter }.getOrNull()
+
+    private fun setBluetoothPermissionBlocked(blocked: Boolean) {
+        if (bluetoothPermissionBlocked == blocked) return
+        bluetoothPermissionBlocked = blocked
+        preferences.edit().putBoolean(KEY_BLUETOOTH_PERMISSION_BLOCKED, blocked).apply()
+    }
+    private val engine: BrightnessGestureEngine = BrightnessGestureEngine(
         initialEnabled = preferences.getBoolean(KEY_ENABLED, true),
         initialGainDb10 = 0,
-        initialPanelItem = controlPanelItemForKey(preferences.getString(KEY_LAST_PANEL_ITEM, null)),
-        wallpapers = wallpaperSource,
+        initialPanelItem = restoredSelection.panelItem,
+        initialQualityScale = restoredSelection.qualityScale,
+        wallpaper = wallpaperSource,
+        blur = blurSource,
+        bluetooth = bluetoothSource,
     )
     private val _state = MutableStateFlow(engine.toUi())
     val state: StateFlow<BrightnessGestureUiState> = _state.asStateFlow()
@@ -96,6 +197,7 @@ class BrightnessMuteController(context: Context) {
     private var timerStateJob: Job? = null
     private var sessionGeneration: Int = 0
     private var lastPersistedPanelItemKey: String = engine.panelItem.key
+    private var lastPersistedQualityScale: QualityScale = engine.qualityScale
     private var lastHandledBlurPercent: Int = engine.blurPercent
     private var observedPersistedBlurPercent: Int? = null
     private var pendingBlurWrite: Int? = null
@@ -108,6 +210,7 @@ class BrightnessMuteController(context: Context) {
         get() = (appContext as? LauncherApp)?.sleepTimer
 
     init {
+        migrateLegacyLastPanelKey()
         AudioGainController.onControlLost = gainLostCallback
         observeBackgroundBlur()
         startTimerStateObserver()
@@ -243,12 +346,6 @@ class BrightnessMuteController(context: Context) {
                     }
                     syncTimerFromController()
                 }
-            }
-        }
-        if (engine.consumeBluetoothSettingsRequest()) {
-            if (!launchBluetoothSettings()) {
-                engine.showStatus(BLUETOOTH_OPEN_FAILED_HINT, SystemClock.uptimeMillis())
-                showShortToast(BLUETOOTH_OPEN_FAILED_HINT)
             }
         }
     }
@@ -406,11 +503,24 @@ class BrightnessMuteController(context: Context) {
         }
     }
 
+    private fun migrateLegacyLastPanelKey() {
+        val writes = migrateLegacyLastPanelWrites(savedLastPanelKey) ?: return
+        val editor = preferences.edit()
+        writes.forEach { (key, value) -> editor.putString(key, value) }
+        editor.apply()
+    }
+
     private fun persistPanelItemIfChanged() {
         val key = engine.panelItem.key
-        if (key == lastPersistedPanelItemKey) return
+        val scale = engine.qualityScale
+        val scaleChanged = key == ControlPanelItem.QUALITY.key && scale != lastPersistedQualityScale
+        if (key == lastPersistedPanelItemKey && !scaleChanged) return
         lastPersistedPanelItemKey = key
-        preferences.edit().putString(KEY_LAST_PANEL_ITEM, key).apply()
+        lastPersistedQualityScale = scale
+        val editor = preferences.edit()
+        persistLastPanelSelection(engine.panelItem, scale)
+            .forEach { (prefKey, value) -> editor.putString(prefKey, value) }
+        editor.apply()
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -714,6 +824,7 @@ class BrightnessMuteController(context: Context) {
                 panelHint = ui.panelHint,
                 panelProgress = if (ui.sliderVisible) ui.panelProgress else null,
                 panelItem = ui.panelItem,
+                quality = if (ui.sliderVisible) ui.quality else null,
             )
         } else {
             SleepTimerAccessibilityService.hideBrightnessOverlay()
@@ -721,12 +832,11 @@ class BrightnessMuteController(context: Context) {
     }
 
     private companion object {
-        const val PREFS_NAME = "brightness_mute"
         const val KEY_ENABLED = "enabled"
         const val KEY_DIAG_MUTE_EVENTS = "diag_mute_events"
         const val KEY_DIAG_MUTE_SHORT_MUTES = "diag_mute_short_mutes"
         const val KEY_DIAG_MUTE_SLIDER_OPENS = "diag_mute_slider_opens"
-        const val KEY_LAST_PANEL_ITEM = "last_panel_item"
+        const val KEY_BLUETOOTH_PERMISSION_BLOCKED = "bluetooth_permission_blocked"
         const val BLUR_OBSERVE_RETRY_MS = 250L
     }
 }

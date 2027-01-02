@@ -6,7 +6,11 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
@@ -16,7 +20,10 @@ import android.view.animation.PathInterpolator
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.BRIGHTNESS_MIN_PERCENT
 import com.tvware.launcher.data.ControlPanelItem
+import com.tvware.launcher.data.QualityPanelUi
+import com.tvware.launcher.data.QualityScale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** Non-interactive seamless control panel item: vertical cyclic carousel drawn directly on screen. */
@@ -27,6 +34,7 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         val value: String,
         val hint: String?,
         val progress: Float?,
+        val quality: QualityPanelUi? = null,
     )
 
     private val layout = ControlPanelLayout()
@@ -53,9 +61,18 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         color = Color.argb(HINT_ALPHA, 255, 255, 255)
         textAlign = Paint.Align.LEFT
     }
+    private val qualityLabelPaint = textPaint(14f, Typeface.NORMAL).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.LEFT
+    }
+    private val qualityValuePaint = textPaint(14f, Typeface.BOLD).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.LEFT
+    }
     private val titleBasePx = titlePaint.textSize
     private val valueBasePx = valuePaint.textSize
     private val hintBasePx = hintPaint.textSize
+    private val qualityTextBasePx = qualityLabelPaint.textSize
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(TRACK_ALPHA, 255, 255, 255)
         style = Paint.Style.STROKE
@@ -84,6 +101,21 @@ internal class BrightnessSliderView(context: Context) : View(context) {
     private val arrowShadowPaint = Paint(arrowPaint).apply {
         color = Color.argb(ARROW_SHADOW_ALPHA, 0, 0, 0)
     }
+    private val glassBounds = RectF()
+    private val glassPath = Path()
+    private val glassFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val glassHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val glassBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(GLASS_BORDER_ALPHA, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(layout.glassBorderDp)
+    }
+
+    private val locationOnScreen = IntArray(2)
 
     private var content = PanelContent(
         key = CONTROL_PANEL_ITEM_KEYS[0],
@@ -108,6 +140,7 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         newValue: String,
         newHint: String?,
         newProgress: Float?,
+        quality: QualityPanelUi? = null,
     ) {
         val clampedProgress = newProgress?.coerceIn(0f, 1f)
         val index = controlPanelIndexForKey(panelItem.key)
@@ -117,6 +150,7 @@ internal class BrightnessSliderView(context: Context) : View(context) {
             value = newValue,
             hint = newHint,
             progress = clampedProgress,
+            quality = quality,
         )
         val firstPanel = !carousel.initialized
         val itemChanged = carousel.select(index)
@@ -148,14 +182,61 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         stopAnimation()
         outgoingContent = null
         renderer.release()
+        PanelBackdropSource.setPanelListener(null)
+        PanelBackdropRenderer.setListener(null)
+        PanelBackdropSource.closePanel()
+        PanelBackdropRenderer.clear()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(dp(layout.widthDp.toFloat()).roundToInt(), dp(layout.heightDp.toFloat()).roundToInt())
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val inset = dp(layout.glassBorderDp) / 2f
+        glassBounds.set(inset, inset, w - inset, h - inset)
+        val radius = dp(layout.glassCornerRadiusDp)
+        glassPath.reset()
+        glassPath.addRoundRect(glassBounds, radius, radius, Path.Direction.CW)
+        glassFillPaint.shader = LinearGradient(
+            glassBounds.left,
+            glassBounds.top,
+            glassBounds.left,
+            glassBounds.bottom,
+            GLASS_TOP_COLOR,
+            GLASS_BOTTOM_COLOR,
+            Shader.TileMode.CLAMP,
+        )
+        glassHighlightPaint.shader = LinearGradient(
+            glassBounds.left,
+            glassBounds.top,
+            glassBounds.left,
+            glassBounds.top + glassBounds.height() * 0.45f,
+            GLASS_HIGHLIGHT_COLOR,
+            Color.TRANSPARENT,
+            Shader.TileMode.CLAMP,
+        )
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        PanelBackdropSource.setPanelListener {
+            PanelBackdropRenderer.clear()
+            postInvalidate()
+        }
+        PanelBackdropRenderer.setListener {
+            postInvalidate()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        drawBackdrop(canvas)
+        canvas.save()
+        canvas.clipPath(glassPath)
+        canvas.drawRect(glassBounds, glassFillPaint)
+        canvas.drawRect(glassBounds, glassHighlightPaint)
         val iconCenterX = dp(layout.iconCenterXdp)
         for (slot in computeCarouselSlots(carousel.position)) {
             val key = CONTROL_PANEL_ITEM_KEYS[slot.itemIndex]
@@ -175,20 +256,143 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         }
         val contentAlpha = controlPanelContentAlpha(distance)
         if (contentAlpha > 0.01f) drawContent(canvas, content, contentAlpha)
+        canvas.restore()
+        val radius = dp(layout.glassCornerRadiusDp)
+        canvas.drawRoundRect(glassBounds, radius, radius, glassBorderPaint)
     }
 
     override fun onDetachedFromWindow() {
         stopAnimation()
         outgoingContent = null
         renderer.release()
+        PanelBackdropSource.setPanelListener(null)
+        PanelBackdropRenderer.setListener(null)
+        PanelBackdropSource.closePanel()
+        PanelBackdropRenderer.clear()
         super.onDetachedFromWindow()
     }
 
+    private fun drawBackdrop(canvas: Canvas) {
+        if (glassBounds.width() <= 0f || glassBounds.height() <= 0f) return
+        val mode = PanelBackdropSource.currentMode()
+        val frame = if (mode == PanelBackdropMode.LOCAL_WALLPAPER_BLUR) {
+            getLocationOnScreen(locationOnScreen)
+            val padding = ceil(LOCAL_BACKDROP_BLUR_RADIUS_DP * density * 2f).toInt().coerceAtLeast(0)
+            val left = (locationOnScreen[0] + glassBounds.left).roundToInt() - padding
+            val top = (locationOnScreen[1] + glassBounds.top).roundToInt() - padding
+            val right = (locationOnScreen[0] + glassBounds.right).roundToInt() + padding
+            val bottom = (locationOnScreen[1] + glassBounds.bottom).roundToInt() + padding
+            PanelBackdropSource.obtain(
+                mode,
+                intArrayOf(left, top, right - left, bottom - top),
+            )
+        } else {
+            PanelBackdropFrame(mode, null, null)
+        }
+        PanelBackdropRenderer.draw(
+            canvas = canvas,
+            bounds = glassBounds,
+            frame = frame,
+            wallpaperCrop = { region -> PanelBackdropSource.crop(region) },
+            cornerRadiusPx = dp(layout.glassCornerRadiusDp),
+            density = density,
+        )
+    }
+
     private fun drawContent(canvas: Canvas, panel: PanelContent, alpha: Float) {
+        val quality = panel.quality
+        if (quality != null) {
+            drawQuality(canvas, panel, quality, alpha)
+            return
+        }
         drawRow(canvas, panel, alpha)
         if (controlPanelHasScale(panel.key, panel.progress)) {
             drawScale(canvas, panel.progress, alpha)
         }
+    }
+
+    private fun drawQuality(
+        canvas: Canvas,
+        panel: PanelContent,
+        quality: QualityPanelUi,
+        alpha: Float,
+    ) {
+        val textX = dp(layout.textLeftDp)
+        val maxTextWidth = (width - textX - dp(layout.rightPaddingDp)).coerceAtLeast(1f)
+        drawFitted(
+            canvas,
+            panel.title,
+            titlePaint,
+            titleBasePx,
+            TITLE_ALPHA,
+            textX,
+            dp(layout.titleBaselineDp),
+            maxTextWidth,
+            alpha,
+        )
+        drawQualityScale(
+            canvas = canvas,
+            label = "Разрешение",
+            value = quality.resolutionLabel,
+            progress = quality.resolutionProgress,
+            y = dp(layout.scaleYdp),
+            active = quality.focused == QualityScale.RESOLUTION,
+            alpha = alpha,
+            textX = textX,
+            maxTextWidth = maxTextWidth,
+        )
+        drawQualityScale(
+            canvas = canvas,
+            label = "Размытие",
+            value = quality.blurLabel,
+            progress = quality.blurProgress,
+            y = dp(layout.secondScaleYdp),
+            active = quality.focused == QualityScale.BLUR,
+            alpha = alpha,
+            textX = textX,
+            maxTextWidth = maxTextWidth,
+        )
+    }
+
+    private fun drawQualityScale(
+        canvas: Canvas,
+        label: String,
+        value: String,
+        progress: Float,
+        y: Float,
+        active: Boolean,
+        alpha: Float,
+        textX: Float,
+        maxTextWidth: Float,
+    ) {
+        val emphasis = if (active) 1f else QUALITY_INACTIVE_EMPHASIS
+        val textAlpha = if (active) QUALITY_ACTIVE_ALPHA else QUALITY_INACTIVE_ALPHA
+        val baseline = y - dp(layout.qualityLabelBaselineOffsetDp)
+        val labelPaint = if (active) qualityValuePaint else qualityLabelPaint
+        drawFitted(
+            canvas,
+            label,
+            labelPaint,
+            qualityTextBasePx,
+            textAlpha,
+            textX,
+            baseline,
+            maxTextWidth,
+            alpha,
+        )
+        val valueX = textX + labelPaint.measureText(label) + dp(12f)
+        drawFitted(
+            canvas,
+            value,
+            qualityValuePaint,
+            qualityTextBasePx,
+            textAlpha,
+            valueX,
+            baseline,
+            (textX + maxTextWidth - valueX).coerceAtLeast(1f),
+            alpha,
+        )
+        drawScaleAt(canvas, progress, alpha, y, emphasis)
     }
 
     private fun drawRow(canvas: Canvas, panel: PanelContent, alpha: Float) {
@@ -259,14 +463,24 @@ internal class BrightnessSliderView(context: Context) : View(context) {
     }
 
     private fun drawScale(canvas: Canvas, progress: Float?, alpha: Float) {
-        if (alpha <= 0f) return
-        trackPaint.alpha = (TRACK_ALPHA * alpha).roundToInt().coerceIn(0, 255)
-        trackShadowPaint.alpha = (TRACK_SHADOW_ALPHA * alpha).roundToInt().coerceIn(0, 255)
-        fillPaint.alpha = (VALUE_ALPHA * alpha).roundToInt().coerceIn(0, 255)
-        arrowPaint.alpha = (ARROW_ALPHA * alpha).roundToInt().coerceIn(0, 255)
-        arrowShadowPaint.alpha = (ARROW_SHADOW_ALPHA * alpha).roundToInt().coerceIn(0, 255)
+        drawScaleAt(canvas, progress, alpha, dp(layout.scaleYdp), 1f)
+    }
 
-        val y = dp(layout.scaleYdp)
+    private fun drawScaleAt(
+        canvas: Canvas,
+        progress: Float?,
+        alpha: Float,
+        y: Float,
+        emphasis: Float,
+    ) {
+        if (alpha <= 0f) return
+        val level = alpha * emphasis
+        trackPaint.alpha = (TRACK_ALPHA * level).roundToInt().coerceIn(0, 255)
+        trackShadowPaint.alpha = (TRACK_SHADOW_ALPHA * level).roundToInt().coerceIn(0, 255)
+        fillPaint.alpha = (VALUE_ALPHA * level).roundToInt().coerceIn(0, 255)
+        arrowPaint.alpha = (ARROW_ALPHA * level).roundToInt().coerceIn(0, 255)
+        arrowShadowPaint.alpha = (ARROW_SHADOW_ALPHA * level).roundToInt().coerceIn(0, 255)
+
         val left = dp(layout.scaleLeftDp)
         val right = width - dp(layout.rightPaddingDp)
         val arrowLeftX = left + dp(8f)
@@ -274,8 +488,8 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         val trackLeft = left + dp(24f)
         val trackRight = right - dp(24f)
         val shaft = dp(9f)
-        val head = dp(3.8f)
-        val shadowDy = dp(1.2f)
+        val head = dp(layout.scaleArrowHeadDp)
+        val shadowDy = dp(layout.scaleArrowShadowDyDp)
 
         canvas.drawLine(trackLeft, y + shadowDy, trackRight, y + shadowDy, trackShadowPaint)
         drawArrows(canvas, arrowLeftX, arrowRightX, y + shadowDy, shaft, head, arrowShadowPaint)
@@ -363,5 +577,12 @@ internal class BrightnessSliderView(context: Context) : View(context) {
         const val TRACK_SHADOW_ALPHA = 110
         const val ARROW_ALPHA = 225
         const val ARROW_SHADOW_ALPHA = 120
+        const val QUALITY_ACTIVE_ALPHA = 245
+        const val QUALITY_INACTIVE_ALPHA = 140
+        const val QUALITY_INACTIVE_EMPHASIS = 0.45f
+        const val GLASS_BORDER_ALPHA = 105
+        val GLASS_TOP_COLOR: Int = Color.argb(96, 36, 44, 58)
+        val GLASS_BOTTOM_COLOR: Int = Color.argb(84, 12, 16, 24)
+        val GLASS_HIGHLIGHT_COLOR: Int = Color.argb(34, 255, 255, 255)
     }
 }

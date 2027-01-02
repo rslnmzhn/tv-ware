@@ -360,6 +360,33 @@ class BrightnessGestureTest {
         }
     }
 
+    private class FakeBlur(initialPercent: Int) : BlurControlSource {
+        private var percent = initialPercent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+
+        override fun get(): Int = percent
+
+        override fun set(percent: Int) {
+            this.percent = percent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        }
+    }
+
+    private class FakeWallpaper(
+        resolutionIndex: Int = 0,
+        private val resolutionLabels: List<String> = wallpaperResolutionLabels,
+    ) : WallpaperSelectionSource {
+        private val indices = mutableMapOf("resolution" to resolutionIndex)
+
+        override fun labels(item: String): List<String> =
+            if (item == "resolution") resolutionLabels else emptyList()
+
+        override fun index(item: String): Int = indices[item] ?: 0
+
+        override fun select(item: String, index: Int) {
+            if (item != "resolution" || resolutionLabels.isEmpty()) return
+            indices[item] = Math.floorMod(index, resolutionLabels.size)
+        }
+    }
+
     private class FakeGainAudio : GainAudioBridge {
         var attached: Boolean = false
         var error: Boolean = false
@@ -453,8 +480,19 @@ class BrightnessGestureTest {
             ControlPanelItem.GAIN,
             ControlPanelItem.TIMER,
             ControlPanelItem.BLUETOOTH,
-            ControlPanelItem.RESOLUTION,
-            ControlPanelItem.BLUR,
+            ControlPanelItem.QUALITY,
+        )) {
+            press(engine, KEYCODE_DPAD_DOWN, at)
+            at += 100
+            assertEquals(expected, engine.panelItem)
+            assertTrue(engine.sliderVisible)
+        }
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+        for (expected in listOf(
             ControlPanelItem.VIDEO,
             ControlPanelItem.SVG,
             ControlPanelItem.BRIGHTNESS,
@@ -471,26 +509,188 @@ class BrightnessGestureTest {
         at += 100
         assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
 
-        // Hardware repeat of UP/DOWN never cycles more than once per explicit press.
+        // Entering quality from below focuses blur; the reverse path is symmetric.
+        press(engine, KEYCODE_DPAD_UP, at)
+        at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+
+        // Hardware repeat of UP/DOWN never switches more than once per explicit press.
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(KEYCODE_DPAD_UP, at, 0))
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(KEYCODE_DPAD_UP, at + 10, 1))
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(KEYCODE_DPAD_UP, at + 30))
         at += 100
 
-        // Reopening returns to the last selected item, not brightness.
+        // Reopening returns to the last selected item and last focused quality scale.
         val idleAt = engine.sliderIdleAtMs
         assertTrue(engine.onSliderIdleTimeout(idleAt))
         at = idleAt + 200
         openWithMute(engine, at)
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
-        assertEquals("Размытие обоев", engine.toUi().panelTitle)
-        assertEquals("0%", engine.toUi().panelValue)
-        press(engine, back, at + 100)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
+        assertEquals("Качество обоев", engine.toUi().panelTitle)
+        assertEquals("0%", engine.toUi().quality!!.blurLabel)
+        press(engine, KEYCODE_DPAD_DOWN, at + 100)
+        at += 200
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+        press(engine, back, at)
         assertFalse(engine.sliderVisible)
         assertTrue(engine.openSliderManually(at + 500))
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+    }
+
+    @Test
+    fun qualityTwoScalesAreIndependentAndBoundaryUpDownLeavesItem() {
+        val blur = FakeBlur(30)
+        val wallpaper = FakeWallpaper(resolutionIndex = 1)
+        val engine = BrightnessGestureEngine(
+            blur = blur,
+            wallpaper = wallpaper,
+            initialPanelItem = ControlPanelItem.QUALITY,
+        )
+        openWithMute(engine, 1_000_000L)
+        var at = 1_000_000L + longPress + 200
+        assertEquals(QualityScale.RESOLUTION, engine.toUi().quality!!.focused)
+        press(engine, right, at); at += 100
+        assertEquals(2, wallpaper.index("resolution"))
+        assertEquals(30, blur.get())
+        // Resolution on quality uses explicit presses only, no auto-repeat.
+        assertFalse(engine.isRepeating)
+        assertFalse(engine.canStepNext())
+        assertFalse(engine.onRepeatTick(at + repeatDelay))
+        press(engine, KEYCODE_DPAD_DOWN, at); at += 100
+        assertEquals(QualityScale.BLUR, engine.toUi().quality!!.focused)
+        press(engine, right, at); at += 100
+        assertEquals(31, blur.get())
+        assertEquals(2, wallpaper.index("resolution"))
+        press(engine, KEYCODE_DPAD_DOWN, at); at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.toUi().quality!!.focused)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.toUi().quality!!.focused)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.BLUETOOTH, engine.panelItem)
+    }
+
+    @Test
+    fun bluetoothDownEntersQualityAtResolutionAndUpIsSymmetric() {
+        val blur = FakeBlur(20)
+        val wallpaper = FakeWallpaper(resolutionIndex = 0)
+        val engine = BrightnessGestureEngine(
+            blur = blur,
+            wallpaper = wallpaper,
+            initialPanelItem = ControlPanelItem.BLUETOOTH,
+        )
+        openWithMute(engine, 1_500_000L)
+        var at = 1_500_000L + longPress + 200
+        press(engine, KEYCODE_DPAD_DOWN, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_DOWN, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_DOWN, at); at += 100
+        assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_UP, at); at += 100
+        assertEquals(ControlPanelItem.BLUETOOTH, engine.panelItem)
+        assertEquals(20, blur.get())
+        assertEquals(0, wallpaper.index("resolution"))
+    }
+
+    @Test
+    fun legacyLastKeysRestoreQualityWithMatchingScaleAndValues() {
+        assertEquals(ControlPanelItem.QUALITY, controlPanelItemForKey("resolution"))
+        assertEquals(ControlPanelItem.QUALITY, controlPanelItemForKey("blur"))
+        assertEquals(QualityScale.RESOLUTION, restoredQualityScale("resolution", null))
+        assertEquals(QualityScale.BLUR, restoredQualityScale("blur", null))
+        assertEquals(ControlPanelItem.QUALITY, restoredPanelItem("quality"))
+        assertEquals(ControlPanelItem.QUALITY, restoredPanelItem("resolution"))
+        assertEquals(ControlPanelItem.QUALITY, restoredPanelItem("blur"))
+        assertEquals(ControlPanelItem.GAIN, restoredPanelItem("gain"))
+        assertEquals(ControlPanelItem.BRIGHTNESS, restoredPanelItem("unknown"))
+        assertEquals(QualityScale.BLUR, restoredQualityScale("quality", QualityScale.BLUR))
+        assertEquals(QualityScale.RESOLUTION, restoredQualityScale("quality", null))
+        val legacyBlur = BrightnessGestureEngine(
+            blur = FakeBlur(64),
+            wallpaper = FakeWallpaper(resolutionIndex = 2),
+            initialPanelItem = ControlPanelItem.QUALITY,
+            initialQualityScale = QualityScale.BLUR,
+        )
+        assertFalse(legacyBlur.sliderVisible)
+        openWithMute(legacyBlur, 2_000_000L)
+        assertEquals(QualityScale.BLUR, legacyBlur.toUi().quality!!.focused)
+        assertEquals("64%", legacyBlur.toUi().quality!!.blurLabel)
+        assertEquals(2f / 3f, legacyBlur.toUi().quality!!.resolutionProgress, 0.001f)
+        assertEquals("1/4", legacyBlur.toUi().quality!!.resolutionLabel)
+    }
+
+    @Test
+    fun legacyLastPanelKeysMigrateAndRestoreAfterFreshReadWithRealPreferenceKeys() {
+        assertEquals("brightness_mute", BrightnessMutePrefs.NAME)
+        assertEquals("last_panel_item", BrightnessMutePrefs.LAST_PANEL_ITEM)
+        assertEquals("last_quality_scale", BrightnessMutePrefs.LAST_QUALITY_SCALE)
+        for ((legacyKey, expectedScale) in listOf(
+            "resolution" to QualityScale.RESOLUTION,
+            "blur" to QualityScale.BLUR,
+        )) {
+            val prefs = mutableMapOf(
+                "last_panel_item" to legacyKey,
+                "background_blur_percent" to "64",
+                "resolution_index" to "2",
+            )
+            val writes = migrateLegacyLastPanelWrites(prefs["last_panel_item"])!!
+            assertEquals("quality", writes["last_panel_item"])
+            assertEquals(legacyKey, writes["last_quality_scale"])
+            prefs.putAll(writes)
+            // Value storages are not reset by last-panel migration.
+            assertEquals("64", prefs["background_blur_percent"])
+            assertEquals("2", prefs["resolution_index"])
+            // Fresh read through production restore logic with real preference keys.
+            val restored = restorePanelSelection(
+                prefs["last_panel_item"],
+                prefs["last_quality_scale"],
+            )
+            assertEquals(ControlPanelItem.QUALITY, restored.panelItem)
+            assertEquals(expectedScale, restored.qualityScale)
+        }
+
+        assertEquals(null, migrateLegacyLastPanelWrites("quality"))
+        assertEquals(null, migrateLegacyLastPanelWrites("gain"))
+        assertEquals(
+            mapOf(
+                "last_panel_item" to "quality",
+                "last_quality_scale" to "blur",
+            ),
+            persistLastPanelSelection(ControlPanelItem.QUALITY, QualityScale.BLUR),
+        )
+        assertEquals(
+            mapOf("last_panel_item" to "gain"),
+            persistLastPanelSelection(ControlPanelItem.GAIN, QualityScale.BLUR),
+        )
+        val fresh = mapOf(
+            "last_panel_item" to "quality",
+            "last_quality_scale" to "blur",
+        )
+        val restoredFresh = restorePanelSelection(
+            fresh["last_panel_item"],
+            fresh["last_quality_scale"],
+        )
+        assertEquals(ControlPanelItem.QUALITY, restoredFresh.panelItem)
+        assertEquals(QualityScale.BLUR, restoredFresh.qualityScale)
+        val unknown = restorePanelSelection("unknown", "blur")
+        assertEquals(ControlPanelItem.BRIGHTNESS, unknown.panelItem)
     }
 
     @Test
@@ -645,7 +845,7 @@ class BrightnessGestureTest {
             set("video", listOf("Нет", "Один", "Два"))
             set("svg", listOf("Выкл", "Вкл"))
         }
-        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpaper = wallpapers)
         val t = 16_000_000L
         openWithMute(engine, t)
         val openAt = t + longPress + 100
@@ -708,7 +908,7 @@ class BrightnessGestureTest {
             set("video", listOf("Нет", "Один", "Два"))
             set("svg", listOf("Выкл", "Вкл"))
         }
-        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpaper = wallpapers)
         val t = 17_000_000L
         openWithMute(engine, t)
         var at = t + longPress + 200
@@ -716,30 +916,32 @@ class BrightnessGestureTest {
             press(engine, KEYCODE_DPAD_DOWN, at)
             at += 100
         }
-        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
-        assertEquals("Разрешение видео", engine.toUi().panelTitle)
-        assertEquals("1080p", engine.toUi().panelValue)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals("Качество обоев", engine.toUi().panelTitle)
+        assertEquals("1080p", engine.toUi().quality!!.resolutionLabel)
+        assertEquals(QualityScale.RESOLUTION, engine.toUi().quality!!.focused)
 
         press(engine, right, at)
         at += 100
         assertEquals("resolution" to 1, wallpapers.selections.last())
-        assertEquals("720p", engine.toUi().panelValue)
+        assertEquals("720p", engine.toUi().quality!!.resolutionLabel)
         press(engine, right, at)
         at += 100
         assertEquals("resolution" to 2, wallpapers.selections.last())
         press(engine, right, at)
         at += 100
         assertEquals("resolution" to 0, wallpapers.selections.last())
-        assertEquals("1080p", engine.toUi().panelValue)
+        assertEquals("1080p", engine.toUi().quality!!.resolutionLabel)
         press(engine, left, at)
         at += 100
         assertEquals("resolution" to 2, wallpapers.selections.last())
-        assertEquals("480p", engine.toUi().panelValue)
+        assertEquals("480p", engine.toUi().quality!!.resolutionLabel)
 
         press(engine, KEYCODE_DPAD_DOWN, at)
         at += 100
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
-        assertEquals("Размытие обоев", engine.toUi().panelTitle)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.toUi().quality!!.focused)
+        assertEquals("480p", engine.toUi().quality!!.resolutionLabel)
         press(engine, KEYCODE_DPAD_DOWN, at)
         at += 100
         assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
@@ -772,7 +974,7 @@ class BrightnessGestureTest {
     @Test
     fun wallpaperWithoutOptionsIsSafeAndConsumed() {
         val wallpapers = FakeWallpapers().apply { set("video", emptyList()) }
-        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpaper = wallpapers)
         val t = 18_000_000L
         openWithMute(engine, t)
         var at = t + longPress + 200
@@ -797,7 +999,7 @@ class BrightnessGestureTest {
             set("video", listOf("Видео"))
             set("svg", listOf("Выкл", "Аврора", "Неон"), initialIndex = 2)
         }
-        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpaper = wallpapers)
         val t = 18_500_000L
         openWithMute(engine, t)
         var at = t + longPress + 200
@@ -832,7 +1034,7 @@ class BrightnessGestureTest {
             set("video", listOf("Видео"))
             set("svg", listOf("Выкл", "Аврора", "Неон", "Матрица"), initialIndex = 0)
         }
-        val engine = BrightnessGestureEngine(initialEnabled = true, wallpapers = wallpapers)
+        val engine = BrightnessGestureEngine(initialEnabled = true, wallpaper = wallpapers)
         val t = 18_700_000L
         openWithMute(engine, t)
         var at = t + longPress + 200
@@ -933,8 +1135,7 @@ class BrightnessGestureTest {
         assertEquals("Усиление", ControlPanelItem.GAIN.title)
         assertEquals("Таймер сна", ControlPanelItem.TIMER.title)
         assertEquals("Bluetooth", ControlPanelItem.BLUETOOTH.title)
-        assertEquals("Разрешение видео", ControlPanelItem.RESOLUTION.title)
-        assertEquals("Размытие обоев", ControlPanelItem.BLUR.title)
+        assertEquals("Качество обоев", ControlPanelItem.QUALITY.title)
         assertEquals("Видеообои", ControlPanelItem.VIDEO.title)
         assertEquals("SVG-анимации", ControlPanelItem.SVG.title)
         assertEquals(
@@ -943,8 +1144,7 @@ class BrightnessGestureTest {
                 ControlPanelItem.GAIN,
                 ControlPanelItem.TIMER,
                 ControlPanelItem.BLUETOOTH,
-                ControlPanelItem.RESOLUTION,
-                ControlPanelItem.BLUR,
+                ControlPanelItem.QUALITY,
                 ControlPanelItem.VIDEO,
                 ControlPanelItem.SVG,
             ),
@@ -954,10 +1154,12 @@ class BrightnessGestureTest {
         assertEquals("gain", ControlPanelItem.GAIN.key)
         assertEquals("sleep_timer", ControlPanelItem.TIMER.key)
         assertEquals("bluetooth", ControlPanelItem.BLUETOOTH.key)
-        assertEquals("resolution", ControlPanelItem.RESOLUTION.key)
-        assertEquals("blur", ControlPanelItem.BLUR.key)
+        assertEquals("quality", ControlPanelItem.QUALITY.key)
         assertEquals("video", ControlPanelItem.VIDEO.key)
         assertEquals("svg", ControlPanelItem.SVG.key)
+        assertEquals(ControlPanelItem.QUALITY, controlPanelItemForKey("quality"))
+        assertEquals(ControlPanelItem.QUALITY, controlPanelItemForKey("resolution"))
+        assertEquals(ControlPanelItem.QUALITY, controlPanelItemForKey("blur"))
         assertEquals(ControlPanelItem.BRIGHTNESS, controlPanelItemForKey(null))
         assertEquals(ControlPanelItem.BRIGHTNESS, controlPanelItemForKey(""))
         assertEquals(ControlPanelItem.BRIGHTNESS, controlPanelItemForKey("unknown"))
@@ -1086,7 +1288,7 @@ class BrightnessGestureTest {
                 initialBrightnessPercent = 100,
                 initialGainDb10 = -10,
                 initialBlurPercent = 35,
-                wallpapers = wallpapers,
+                wallpaper = wallpapers,
             )
             val t = 22_200_000L
             openWithMute(engine, t)
@@ -1109,14 +1311,13 @@ class BrightnessGestureTest {
                         at += 100
                         assertEquals(-11, engine.gainDb10)
                     }
-                    ControlPanelItem.BLUR -> {
+                    ControlPanelItem.QUALITY -> {
                         press(engine, right, at)
                         at += 100
-                        assertEquals(36, engine.blurPercent)
+                        assertTrue(engine.toUi().quality!!.resolutionProgress > 0f)
                     }
                     ControlPanelItem.TIMER,
                     ControlPanelItem.BLUETOOTH -> Unit
-                    ControlPanelItem.RESOLUTION,
                     ControlPanelItem.VIDEO,
                     ControlPanelItem.SVG -> {
                         press(engine, right, at)
@@ -1140,11 +1341,6 @@ class BrightnessGestureTest {
                 assertEquals(selectionsBefore, wallpapers.selections)
                 assertEquals(stepBefore, wallpapers.index(item.key))
                 assertEquals(null, engine.consumeTimerAction())
-                if (item == ControlPanelItem.BLUETOOTH && closeKey != back) {
-                    assertTrue(engine.consumeBluetoothSettingsRequest())
-                } else {
-                    assertFalse(engine.consumeBluetoothSettingsRequest())
-                }
                 assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(closeKey, closeAt + 10, 1))
                 assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(closeKey, closeAt + 40))
                 assertFalse(engine.onRepeatTick(closeAt + 500))
@@ -1166,19 +1362,24 @@ class BrightnessGestureTest {
         val t = 23_000_000L
         openWithMute(engine, t)
         var at = t + longPress + 200
-        repeat(5) {
+        repeat(4) {
             press(engine, KEYCODE_DPAD_DOWN, at)
             at += 100
         }
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
-        assertEquals("Размытие обоев", engine.toUi().panelTitle)
-        assertEquals("30%", engine.toUi().panelValue)
-        assertEquals(0.30f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.RESOLUTION, engine.qualityScale)
+        press(engine, KEYCODE_DPAD_DOWN, at)
+        at += 100
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.qualityScale)
+        assertEquals("Качество обоев", engine.toUi().panelTitle)
+        assertEquals("30%", engine.toUi().quality!!.blurLabel)
+        assertEquals(0.30f, engine.toUi().quality!!.blurProgress, 0.0001f)
 
         press(engine, right, at)
         at += 100
         assertEquals(31, engine.blurPercent)
-        assertEquals("31%", engine.toUi().panelValue)
+        assertEquals("31%", engine.toUi().quality!!.blurLabel)
         press(engine, left, at)
         at += 100
         assertEquals(30, engine.blurPercent)
@@ -1212,8 +1413,8 @@ class BrightnessGestureTest {
             engine.onRepeatTick(holdRight + repeatDelay + it * SLIDER_STEP_INTERVAL_MS)
         }
         assertEquals(100, engine.blurPercent)
-        assertEquals("100%", engine.toUi().panelValue)
-        assertEquals(1f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals("100%", engine.toUi().quality!!.blurLabel)
+        assertEquals(1f, engine.toUi().quality!!.blurProgress, 0.0001f)
         assertFalse(engine.canStepNext())
         assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(right, holdRight + 30_000))
         assertEquals(100, engine.brightnessPercent)
@@ -1244,7 +1445,7 @@ class BrightnessGestureTest {
             initialBrightnessPercent = 57,
             initialGainDb10 = 0,
             initialBlurPercent = 25,
-            wallpapers = wallpapers,
+            wallpaper = wallpapers,
         )
         val t = 24_000_000L
         openWithMute(engine, t)
@@ -1268,21 +1469,24 @@ class BrightnessGestureTest {
         assertEquals(null, engine.toUi().panelProgress)
         press(engine, KEYCODE_DPAD_DOWN, at)
         at += 100
-        assertEquals(ControlPanelItem.RESOLUTION, engine.panelItem)
-        assertEquals("1080p", engine.toUi().panelValue)
-        assertEquals(0f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(null, engine.toUi().panelProgress)
+        assertEquals(QualityScale.RESOLUTION, engine.toUi().quality!!.focused)
+        assertEquals("1080p", engine.toUi().quality!!.resolutionLabel)
+        assertEquals(0f, engine.toUi().quality!!.resolutionProgress, 0.0001f)
         press(engine, right, at)
         at += 100
-        assertEquals("720p", engine.toUi().panelValue)
-        assertEquals(0.5f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals("720p", engine.toUi().quality!!.resolutionLabel)
+        assertEquals(0.5f, engine.toUi().quality!!.resolutionProgress, 0.0001f)
         press(engine, right, at)
         at += 100
-        assertEquals("480p", engine.toUi().panelValue)
-        assertEquals(1f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals("480p", engine.toUi().quality!!.resolutionLabel)
+        assertEquals(1f, engine.toUi().quality!!.resolutionProgress, 0.0001f)
         press(engine, KEYCODE_DPAD_DOWN, at)
         at += 100
-        assertEquals(ControlPanelItem.BLUR, engine.panelItem)
-        assertEquals(0.25f, engine.toUi().panelProgress!!, 0.0001f)
+        assertEquals(ControlPanelItem.QUALITY, engine.panelItem)
+        assertEquals(QualityScale.BLUR, engine.toUi().quality!!.focused)
+        assertEquals(0.25f, engine.toUi().quality!!.blurProgress, 0.0001f)
         press(engine, KEYCODE_DPAD_DOWN, at)
         at += 100
         assertEquals(ControlPanelItem.VIDEO, engine.panelItem)
@@ -1315,7 +1519,7 @@ class BrightnessGestureTest {
                 initialGainDb10 = 60,
                 initialBlurPercent = 35,
                 initialPanelItem = item,
-                wallpapers = wallpapers,
+                wallpaper = wallpapers,
             )
             val t = 24_500_000L
             openWithMute(engine, t)
@@ -1325,7 +1529,7 @@ class BrightnessGestureTest {
             assertEquals(35, engine.blurPercent)
             assertFalse(engine.gainConfirmPending)
             if (item == ControlPanelItem.BLUETOOTH) {
-                assertEquals(BLUETOOTH_OPEN_HINT, engine.toUi().panelHint)
+                assertEquals(BLUETOOTH_NO_ACCESS_HINT, engine.toUi().panelHint)
             } else {
                 assertEquals(null, engine.toUi().panelHint)
             }
@@ -1339,16 +1543,11 @@ class BrightnessGestureTest {
             press(engine, center, base)
             assertFalse(engine.sliderVisible)
             assertEquals(null, engine.consumeTimerAction())
-            if (item == ControlPanelItem.BLUETOOTH) {
-                assertTrue(engine.consumeBluetoothSettingsRequest())
-            } else {
-                assertFalse(engine.consumeBluetoothSettingsRequest())
-            }
             assertTrue(engine.openSliderManually(base + 100))
             assertEquals(item, engine.panelItem)
             assertFalse(engine.gainConfirmPending)
             if (item == ControlPanelItem.BLUETOOTH) {
-                assertEquals(BLUETOOTH_OPEN_HINT, engine.toUi().panelHint)
+                assertEquals(BLUETOOTH_NO_ACCESS_HINT, engine.toUi().panelHint)
             } else {
                 assertEquals(null, engine.toUi().panelHint)
             }
@@ -1366,7 +1565,7 @@ class BrightnessGestureTest {
             assertFalse(engine.isRepeating)
             assertFalse(engine.gainConfirmPending)
             if (item == ControlPanelItem.BLUETOOTH) {
-                assertEquals(BLUETOOTH_OPEN_HINT, engine.toUi().panelHint)
+                assertEquals(BLUETOOTH_NO_ACCESS_HINT, engine.toUi().panelHint)
             } else {
                 assertEquals(null, engine.toUi().panelHint)
             }
@@ -1706,7 +1905,7 @@ class BrightnessGestureTest {
     }
 
     @Test
-    fun bluetoothPanelShowsSettingsHintWithoutProgressAndRequestsOpenOnlyOnExplicitOk() {
+    fun bluetoothPanelShowsNoAccessNeutralStateWithoutProgressAndClosesOnExplicitOk() {
         val engine = BrightnessGestureEngine(
             initialEnabled = true,
             initialPanelItem = ControlPanelItem.BLUETOOTH,
@@ -1715,7 +1914,8 @@ class BrightnessGestureTest {
         openWithMute(engine, t)
         assertEquals(ControlPanelItem.BLUETOOTH, engine.panelItem)
         assertEquals("Bluetooth", engine.toUi().panelTitle)
-        assertEquals("OK — открыть настройки", engine.toUi().panelHint)
+        assertEquals(BLUETOOTH_NO_ACCESS_VALUE, engine.toUi().panelValue)
+        assertEquals(BLUETOOTH_NO_ACCESS_HINT, engine.toUi().panelHint)
         assertEquals(null, engine.toUi().panelProgress)
         var at = t + longPress + 200
         press(engine, left, at)
@@ -1724,13 +1924,11 @@ class BrightnessGestureTest {
         at += 100
         assertEquals(ControlPanelItem.BLUETOOTH, engine.panelItem)
         assertFalse(engine.isRepeating)
-        assertFalse(engine.consumeBluetoothSettingsRequest())
 
         // BACK closes without opening settings.
         press(engine, back, at)
         at += 100
         assertFalse(engine.sliderVisible)
-        assertFalse(engine.consumeBluetoothSettingsRequest())
 
         var guard = 0
         for (okKey in listOf(center, enter, numpadEnter)) {
@@ -1739,8 +1937,6 @@ class BrightnessGestureTest {
             assertEquals(ControlPanelItem.BLUETOOTH, engine.panelItem)
             assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(okKey, at, 0))
             assertFalse(engine.sliderVisible)
-            assertTrue(engine.consumeBluetoothSettingsRequest())
-            assertFalse(engine.consumeBluetoothSettingsRequest())
             assertEquals(GestureKeyDecision.CONSUME, engine.onKeyDown(okKey, at + 10, 1))
             assertEquals(GestureKeyDecision.CONSUME, engine.onKeyUp(okKey, at + 40))
             at += 200

@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -34,13 +35,21 @@ import com.tvware.launcher.data.MediaNotificationListenerService
 import com.tvware.launcher.data.WallpaperControls
 import com.tvware.launcher.data.resolveWallpaperRenderState
 import com.tvware.launcher.data.wallpaperResolutionDivisor
+import com.tvware.launcher.sleep.OwnWallpaperBackdropSource
+import com.tvware.launcher.sleep.PanelBackdropProvider
+import com.tvware.launcher.sleep.PanelBackdropSource
+import com.tvware.launcher.sleep.cropWallpaperPhotoToRegion
+import com.tvware.launcher.sleep.displayBoundsPx
+import com.tvware.launcher.sleep.resolveOwnWallpaperBackdropSource
 import com.tvware.launcher.ui.LauncherViewModel
 import com.tvware.launcher.ui.components.AppContextDialog
 import com.tvware.launcher.ui.components.AuroraWallpaper
 import com.tvware.launcher.ui.components.LocalAuroraWallpaperActive
 import com.tvware.launcher.ui.components.LocalVideoWallpaperActive
+import com.tvware.launcher.ui.components.VideoWallpaperCapture
 import com.tvware.launcher.ui.components.WallpaperVideoHost
 import com.tvware.launcher.ui.components.auroraNames
+import com.tvware.launcher.ui.components.captureAuroraWallpaperRegion
 import com.tvware.launcher.ui.components.shouldPauseWallpaperVideo
 import com.tvware.launcher.ui.screens.HomeScreen
 import com.tvware.launcher.ui.screens.RemoteControlScreen
@@ -97,6 +106,86 @@ class MainActivity : ComponentActivity() {
                     wallpaperControls.videoToken,
                 ) { mutableStateOf(false) }
                 val playbackVideoPath = activeVideoPath?.takeIf { !videoFailed }
+                val backdropPhotoBitmap = state.customBackgroundBitmap
+                val backdropPhotoPath = state.customBackgroundPath
+                val ownBackdropSource = resolveOwnWallpaperBackdropSource(
+                    auroraVariant = auroraVariant,
+                    videoPath = playbackVideoPath,
+                    mediaArtworkVisible = videoPaused,
+                    backgroundMode = state.backgroundMode,
+                    customKind = state.customBackgroundKind,
+                    hasPhotoBitmap = backdropPhotoBitmap != null,
+                )
+                val backdropProvider = remember(
+                    ownBackdropSource,
+                    auroraVariant,
+                    playbackVideoPath,
+                    videoPaused,
+                    wallpaperControls.videoToken,
+                    wallpaperControls.resolutionIndex,
+                    backdropPhotoPath,
+                    backdropPhotoBitmap,
+                ) {
+                    when (ownBackdropSource) {
+                        OwnWallpaperBackdropSource.AURORA -> auroraVariant?.let { variant ->
+                            PanelBackdropProvider(
+                                token = "aurora:$variant",
+                            ) { region, onResult ->
+                                val bounds = displayBoundsPx(applicationContext)
+                                onResult(
+                                    captureAuroraWallpaperRegion(
+                                        variant = variant,
+                                        screenWidth = bounds[0],
+                                        screenHeight = bounds[1],
+                                        region = region,
+                                    ),
+                                )
+                            }
+                        }
+                        OwnWallpaperBackdropSource.VIDEO -> playbackVideoPath?.let { path ->
+                            PanelBackdropProvider(
+                                token = "video:$path:" +
+                                    "${wallpaperControls.videoToken}:" +
+                                    "${wallpaperControls.resolutionIndex}",
+                                cancel = { VideoWallpaperCapture.cancelPending() },
+                            ) { region, onResult ->
+                                val bounds = displayBoundsPx(applicationContext)
+                                VideoWallpaperCapture.requestCapture(
+                                    region = region,
+                                    screenWidth = bounds[0],
+                                    screenHeight = bounds[1],
+                                    onResult = onResult,
+                                )
+                            }
+                        }
+                        OwnWallpaperBackdropSource.PHOTO -> backdropPhotoBitmap?.let { photoBitmap ->
+                            PanelBackdropProvider(
+                                token = "image:$backdropPhotoPath:" +
+                                    System.identityHashCode(photoBitmap),
+                            ) { region, onResult ->
+                                val bounds = displayBoundsPx(applicationContext)
+                                val source = runCatching { photoBitmap.asAndroidBitmap() }.getOrNull()
+                                onResult(
+                                    if (source == null) {
+                                        null
+                                    } else {
+                                        cropWallpaperPhotoToRegion(
+                                            source = source,
+                                            screenWidth = bounds[0],
+                                            screenHeight = bounds[1],
+                                            region = region,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        OwnWallpaperBackdropSource.NONE -> null
+                    }
+                }
+                DisposableEffect(backdropProvider) {
+                    PanelBackdropSource.setProvider(backdropProvider)
+                    onDispose { }
+                }
                 CompositionLocalProvider(
                     LocalVideoWallpaperActive provides (playbackVideoPath != null),
                     LocalAuroraWallpaperActive provides (auroraVariant != null),
@@ -258,13 +347,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PanelBackdropSource.setLauncherResumed(true)
         (application as LauncherApp).sleepTimer.refreshStatus()
         model.onLauncherResumed(allowAutoShow = !isOverlayOpen)
+    }
+
+    override fun onPause() {
+        PanelBackdropSource.setLauncherResumed(false)
+        super.onPause()
     }
 
     override fun onStop() {
         model.stopWebSettingsServer()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        PanelBackdropSource.setLauncherResumed(false)
+        PanelBackdropSource.setProvider(null)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

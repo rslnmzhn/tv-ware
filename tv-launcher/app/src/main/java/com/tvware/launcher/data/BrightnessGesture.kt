@@ -31,7 +31,6 @@ internal const val TIMER_DRAFT_MIN_MINUTES = 10
 internal const val TIMER_DRAFT_MAX_MINUTES = 240
 internal const val TIMER_DRAFT_STEP_MINUTES = 10
 internal const val TIMER_START_FAILED_HINT = "Не удалось: служба сна недоступна"
-internal const val BLUETOOTH_OPEN_HINT = "OK — открыть настройки"
 internal const val BLUETOOTH_OPEN_FAILED_HINT = "Не удалось открыть настройки"
 internal const val PANEL_STATUS_DURATION_MS = 2_000L
 
@@ -53,15 +52,38 @@ enum class ControlPanelItem(val key: String, val title: String) {
     GAIN("gain", "Усиление"),
     TIMER("sleep_timer", "Таймер сна"),
     BLUETOOTH("bluetooth", "Bluetooth"),
-    RESOLUTION("resolution", "Разрешение видео"),
-    BLUR("blur", "Размытие обоев"),
+    QUALITY("quality", "Качество обоев"),
     VIDEO("video", "Видеообои"),
     SVG("svg", "SVG-анимации"),
 }
 
-/** Stable-key lookup; missing/unknown keys (including future items) fall back to brightness. */
-internal fun controlPanelItemForKey(key: String?): ControlPanelItem =
-    ControlPanelItem.entries.firstOrNull { it.key == key } ?: ControlPanelItem.BRIGHTNESS
+enum class QualityScale { RESOLUTION, BLUR }
+
+@Immutable
+data class QualityPanelUi(
+    val resolutionLabel: String,
+    val resolutionProgress: Float,
+    val blurLabel: String,
+    val blurProgress: Float,
+    val focused: QualityScale,
+)
+
+/** Stable-key lookup with legacy resolution/blur aliases; unknown keys fall back to brightness. */
+internal fun controlPanelItemForKey(key: String?): ControlPanelItem = when (key) {
+    ControlPanelItem.QUALITY.key, "resolution", "blur" -> ControlPanelItem.QUALITY
+    else -> ControlPanelItem.entries.firstOrNull { it.key == key } ?: ControlPanelItem.BRIGHTNESS
+}
+
+internal fun qualityScaleForLegacyKey(key: String?): QualityScale? = when (key) {
+    "resolution" -> QualityScale.RESOLUTION
+    "blur" -> QualityScale.BLUR
+    else -> null
+}
+
+internal fun restoredPanelItem(lastKey: String?): ControlPanelItem = controlPanelItemForKey(lastKey)
+
+internal fun restoredQualityScale(lastKey: String?, savedScale: QualityScale?): QualityScale =
+    qualityScaleForLegacyKey(lastKey) ?: savedScale ?: QualityScale.RESOLUTION
 
 internal sealed interface TimerAction {
     data object Cancel : TimerAction
@@ -350,6 +372,7 @@ data class BrightnessGestureUiState(
     val panelValue: String = "$BRIGHTNESS_MAX_PERCENT%",
     val panelHint: String? = null,
     val panelProgress: Float? = null,
+    val quality: QualityPanelUi? = null,
 )
 
 /**
@@ -360,7 +383,8 @@ data class BrightnessGestureUiState(
  *   touching audio; the panel stays open after MUTE release.
  * - Panel open: DPAD up/down cycle eight items: Яркость → Усиление → Таймер сна → Bluetooth →
  *   Разрешение видео → Размытие обоев → Видеообои → SVG-анимации; left/right step/repeat numeric
- *   items (brightness, gain, blur, timer draft) and cycle wallpaper items only on explicit presses.
+ *   numeric items (brightness, gain, blur, timer draft) and cycle wallpaper items only on explicit
+ *   presses; the merged quality item switches between its resolution and blur scales.
  *   OK/Enter/NumpadEnter/Back close on fresh DOWN; OK applies the edited timer choice or asks the
  *   controller to open Bluetooth settings before closing; Back closes without applying; ~5 s idle
  *   closes. Every key event while open (and its repeats/UP tail) is consumed so nothing leaks.
@@ -374,7 +398,10 @@ internal class BrightnessGestureEngine(
     initialGainDb10: Int = 0,
     initialBlurPercent: Int = BLUR_MIN_PERCENT,
     initialPanelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
-    private val wallpapers: WallpaperSelectionSource? = null,
+    initialQualityScale: QualityScale = QualityScale.RESOLUTION,
+    private val wallpaper: WallpaperSelectionSource? = null,
+    private val blur: BlurControlSource? = null,
+    private val bluetooth: BluetoothPanelSource? = null,
 ) {
     var enabled: Boolean = initialEnabled
         private set
@@ -385,14 +412,23 @@ internal class BrightnessGestureEngine(
         private set
     var panelItem: ControlPanelItem = initialPanelItem
         private set
+    var qualityScale: QualityScale = initialQualityScale
+        private set
     var gainDb10: Int = initialGainDb10.coerceIn(GAIN_MIN_DB10, GAIN_MAX_DB10)
         private set
     var gainConfirmPending: Boolean = false
         private set
     var gainConfirmedAboveLimit: Boolean = gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10
         private set
-    var blurPercent: Int = initialBlurPercent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
-        private set
+    private var localBlurPercent: Int =
+        initialBlurPercent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+    var blurPercent: Int
+        get() = (blur?.get() ?: localBlurPercent)
+            .coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        private set(value) {
+            val clamped = value.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+            if (blur != null) blur.set(clamped) else localBlurPercent = clamped
+        }
     var timerActive: Boolean = false
         private set
     var timerRemainingMs: Long = 0L
@@ -433,7 +469,11 @@ internal class BrightnessGestureEngine(
     private var closeGuardUntilMs = 0L
     private var timerDraftBaselineMinutes = TIMER_DRAFT_OFF_MINUTES
     private var pendingTimerAction: TimerAction? = null
-    private var pendingBluetoothSettings = false
+    private var bluetoothPermission = false
+    private var bluetoothPermissionBlocked = false
+    private var bluetoothAdapterEnabled = false
+    private var bluetoothDevices: List<BluetoothDeviceOption> = emptyList()
+    private var bluetoothSelectedAddress: String? = null
     private val suppressedKeys = HashSet<Int>(4)
     private val lastSliderKeyUpAtMs = HashMap<Int, Long>(4)
 
@@ -463,10 +503,14 @@ internal class BrightnessGestureEngine(
             } else {
                 gainDb10 > GAIN_MIN_DB10
             }
-            ControlPanelItem.BLUR -> if (direction > 0) {
-                blurPercent < BLUR_MAX_PERCENT
+            ControlPanelItem.QUALITY -> if (qualityScale == QualityScale.BLUR) {
+                if (direction > 0) {
+                    blurPercent < BLUR_MAX_PERCENT
+                } else {
+                    blurPercent > BLUR_MIN_PERCENT
+                }
             } else {
-                blurPercent > BLUR_MIN_PERCENT
+                false
             }
             ControlPanelItem.TIMER -> if (direction > 0) {
                 timerDraftMinutes < TIMER_DRAFT_MAX_MINUTES
@@ -509,6 +553,102 @@ internal class BrightnessGestureEngine(
         repeatStartAtMs = 0L
         closeGuardUntilMs = 0L
         if (panelItem == ControlPanelItem.TIMER) initTimerDraftFromState() else resetTimerDraft()
+        if (panelItem == ControlPanelItem.BLUETOOTH) refreshBluetoothPanel()
+    }
+
+    private fun refreshBluetoothPanel() {
+        val source = bluetooth
+        if (source == null) {
+            bluetoothPermission = false
+            bluetoothPermissionBlocked = false
+            bluetoothAdapterEnabled = false
+            bluetoothDevices = emptyList()
+            bluetoothSelectedAddress = null
+            return
+        }
+        val granted = runCatching { source.hasPermission() }.getOrDefault(false)
+        bluetoothPermission = granted
+        if (!granted) {
+            bluetoothPermissionBlocked = runCatching { source.isPermissionBlocked() }.getOrDefault(false)
+            bluetoothAdapterEnabled = false
+            bluetoothDevices = emptyList()
+            bluetoothSelectedAddress = null
+            return
+        }
+        bluetoothPermissionBlocked = false
+        val adapterEnabled = runCatching { source.isAdapterEnabled() }.getOrDefault(false)
+        bluetoothAdapterEnabled = adapterEnabled
+        val raw = if (adapterEnabled) {
+            runCatching { source.bondedDevices() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val devices = bluetoothPanelDevices(permissionGranted = true, bonded = raw)
+        bluetoothDevices = devices
+        val previous = bluetoothSelectedAddress
+        bluetoothSelectedAddress = if (previous != null && devices.any { it.address == previous }) {
+            previous
+        } else {
+            devices.firstOrNull()?.address
+        }
+    }
+
+    /** Result of the permission Activity only refreshes the cached list availability. */
+    fun onBluetoothPermissionResult() {
+        if (panelItem != ControlPanelItem.BLUETOOTH) return
+        refreshBluetoothPanel()
+    }
+
+    private fun cycleBluetoothSelection(direction: Int, nowMs: Long) {
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        if (!bluetoothPermission || !bluetoothAdapterEnabled || bluetoothDevices.isEmpty()) return
+        val current = bluetoothDevices.indexOfFirst { it.address == bluetoothSelectedAddress }
+        val next = if (current !in bluetoothDevices.indices) {
+            if (direction > 0) 0 else bluetoothDevices.lastIndex
+        } else {
+            Math.floorMod(current + direction, bluetoothDevices.size)
+        }
+        bluetoothSelectedAddress = bluetoothDevices[next].address
+    }
+
+    private fun bluetoothPanelValue(): String = when {
+        !bluetoothPermission -> BLUETOOTH_NO_ACCESS_VALUE
+        !bluetoothAdapterEnabled -> BLUETOOTH_DISABLED_VALUE
+        bluetoothDevices.isEmpty() -> BLUETOOTH_EMPTY_VALUE
+        else -> {
+            val index = bluetoothDevices
+                .indexOfFirst { it.address == bluetoothSelectedAddress }
+                .let { if (it >= 0) it else 0 }
+            bluetoothPanelValue(bluetoothDevices[index], index, bluetoothDevices.size)
+        }
+    }
+
+    private fun bluetoothPanelHint(): String = when {
+        bluetoothPermission -> BLUETOOTH_OPEN_HINT
+        bluetoothPermissionBlocked -> BLUETOOTH_PERMISSION_BLOCKED_HINT
+        else -> BLUETOOTH_NO_ACCESS_HINT
+    }
+
+    private fun handleBluetoothOk(nowMs: Long) {
+        val source = bluetooth
+        val granted = source != null &&
+            runCatching { source.hasPermission() }.getOrDefault(false)
+        val blockedNow = source != null && !granted &&
+            runCatching { source.isPermissionBlocked() }.getOrDefault(false)
+        if (granted != bluetoothPermission || blockedNow != bluetoothPermissionBlocked) {
+            refreshBluetoothPanel()
+        }
+        if (blockedNow) {
+            // Permanently denied: the hint already instructs app settings; never loop requests.
+            return
+        }
+        when (bluetoothPanelOkAction(granted)) {
+            BluetoothPanelAction.REQUEST_PERMISSION -> source?.requestPermission()
+            BluetoothPanelAction.OPEN_SETTINGS -> {
+                val opened = source?.openSystemSettings() == true
+                if (!opened) showStatus(BLUETOOTH_OPEN_FAILED_HINT, nowMs)
+            }
+        }
     }
 
     private fun closeSlider(nowMs: Long) {
@@ -526,12 +666,34 @@ internal class BrightnessGestureEngine(
         repeatStartAtMs = 0L
     }
 
+    private fun movePanelItem(direction: Int, nowMs: Long) {
+        if (panelItem == ControlPanelItem.QUALITY) {
+            if (direction > 0 && qualityScale == QualityScale.RESOLUTION) {
+                qualityScale = QualityScale.BLUR
+                stopRepeat()
+                sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+                return
+            }
+            if (direction < 0 && qualityScale == QualityScale.BLUR) {
+                qualityScale = QualityScale.RESOLUTION
+                stopRepeat()
+                sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+                return
+            }
+        }
+        cyclePanelItem(direction, nowMs)
+    }
+
     private fun cyclePanelItem(direction: Int, nowMs: Long) {
         val items = ControlPanelItem.entries
         if (panelItem == ControlPanelItem.TIMER) resetTimerDraft()
         panelItem = items[Math.floorMod(panelItem.ordinal + direction, items.size)]
+        if (panelItem == ControlPanelItem.QUALITY) {
+            qualityScale = if (direction > 0) QualityScale.RESOLUTION else QualityScale.BLUR
+        }
         gainConfirmPending = false
         if (panelItem == ControlPanelItem.TIMER) initTimerDraftFromState() else resetTimerDraft()
+        if (panelItem == ControlPanelItem.BLUETOOTH) refreshBluetoothPanel()
         stopRepeat()
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
     }
@@ -546,12 +708,11 @@ internal class BrightnessGestureEngine(
         return next != current
     }
 
-    private fun cycleWallpaper(direction: Int, nowMs: Long): Boolean {
-        val source = wallpapers ?: return false
-        val item = panelItem
-        val labels = source.labels(item.key)
+    private fun cycleWallpaper(item: String, direction: Int, nowMs: Long): Boolean {
+        val source = wallpaper ?: return false
+        val labels = source.labels(item)
         if (labels.isEmpty()) return false
-        val current = source.index(item.key)
+        val current = source.index(item)
         val next = if (current !in labels.indices) {
             // No active option (index < 0, e.g. SVG while video is showing): start at the first one.
             0
@@ -559,7 +720,7 @@ internal class BrightnessGestureEngine(
             Math.floorMod(current + direction, labels.size)
         }
         // Single-option items (e.g. the current video) still apply on an explicit press.
-        source.select(item.key, next)
+        source.select(item, next)
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
         return true
     }
@@ -641,8 +802,7 @@ internal class BrightnessGestureEngine(
     ): Boolean = when (panelItem) {
         ControlPanelItem.BRIGHTNESS -> applyBrightnessStep(direction, step, nowMs)
         ControlPanelItem.GAIN -> applyGainStep(direction, step, nowMs, explicit)
-        ControlPanelItem.BLUR -> applyBlurStep(direction, step, nowMs)
-        else -> cycleWallpaper(direction, nowMs)
+        else -> false
     }
 
     /** Controller rollback/control-loss hook; never bypasses the +6 dB confirmation on edits. */
@@ -690,12 +850,6 @@ internal class BrightnessGestureEngine(
         val action = pendingTimerAction
         pendingTimerAction = null
         return action
-    }
-
-    fun consumeBluetoothSettingsRequest(): Boolean {
-        val requested = pendingBluetoothSettings
-        pendingBluetoothSettings = false
-        return requested
     }
 
     private fun onMuteDown(nowMs: Long, repeatCount: Int): GestureKeyDecision {
@@ -819,7 +973,7 @@ internal class BrightnessGestureEngine(
                             }
                         }
                     }
-                    ControlPanelItem.BLUETOOTH -> pendingBluetoothSettings = true
+                    ControlPanelItem.BLUETOOTH -> handleBluetoothOk(nowMs)
                     else -> Unit
                 }
             }
@@ -834,27 +988,39 @@ internal class BrightnessGestureEngine(
         suppressedKeys.add(keyCode)
         when {
             keyCode == KEYCODE_DPAD_UP || keyCode == KEYCODE_DPAD_DOWN -> {
-                cyclePanelItem(if (keyCode == KEYCODE_DPAD_DOWN) 1 else -1, nowMs)
+                movePanelItem(if (keyCode == KEYCODE_DPAD_DOWN) 1 else -1, nowMs)
             }
             isBrightnessSliderAdjustKey(keyCode) -> {
                 val direction = if (keyCode == KEYCODE_DPAD_RIGHT) 1 else -1
                 when (panelItem) {
                     ControlPanelItem.BRIGHTNESS,
-                    ControlPanelItem.GAIN,
-                    ControlPanelItem.BLUR -> {
+                    ControlPanelItem.GAIN -> {
                         activeSliderKey = keyCode
                         applyHorizontalStep(direction, 1, nowMs, explicit = true)
                         repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+                    }
+                    ControlPanelItem.QUALITY -> {
+                        if (qualityScale == QualityScale.BLUR) {
+                            activeSliderKey = keyCode
+                            applyBlurStep(direction, 1, nowMs)
+                            repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+                        } else {
+                            stopRepeat()
+                            cycleWallpaper("resolution", direction, nowMs)
+                        }
                     }
                     ControlPanelItem.TIMER -> {
                         activeSliderKey = keyCode
                         changeTimerDraft(direction, 1, nowMs)
                         repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
                     }
-                    ControlPanelItem.BLUETOOTH -> stopRepeat()
+                    ControlPanelItem.BLUETOOTH -> {
+                        stopRepeat()
+                        cycleBluetoothSelection(direction, nowMs)
+                    }
                     else -> {
                         stopRepeat()
-                        cycleWallpaper(direction, nowMs)
+                        cycleWallpaper(panelItem.key, direction, nowMs)
                     }
                 }
             }
@@ -886,10 +1052,17 @@ internal class BrightnessGestureEngine(
         val direction = if (key == KEYCODE_DPAD_RIGHT) 1 else -1
         return when (panelItem) {
             ControlPanelItem.BRIGHTNESS,
-            ControlPanelItem.GAIN,
-            ControlPanelItem.BLUR -> {
+            ControlPanelItem.GAIN -> {
                 val multiplier = repeatMultiplier(nowMs)
                 applyHorizontalStep(direction, multiplier, nowMs, explicit = false)
+            }
+            ControlPanelItem.QUALITY -> {
+                if (qualityScale == QualityScale.BLUR) {
+                    val multiplier = repeatMultiplier(nowMs)
+                    applyBlurStep(direction, multiplier, nowMs)
+                } else {
+                    false
+                }
             }
             ControlPanelItem.TIMER -> changeTimerDraft(direction, 1, nowMs)
             else -> false
@@ -973,7 +1146,11 @@ internal class BrightnessGestureEngine(
         gainConfirmPending = false
         gainConfirmedAboveLimit = false
         pendingTimerAction = null
-        pendingBluetoothSettings = false
+        bluetoothPermission = false
+        bluetoothPermissionBlocked = false
+        bluetoothAdapterEnabled = false
+        bluetoothDevices = emptyList()
+        bluetoothSelectedAddress = null
         resetTimerDraft()
         statusMessage = null
         statusHideAtMs = 0L
@@ -982,16 +1159,34 @@ internal class BrightnessGestureEngine(
         indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
     }
 
+    private fun qualityUi(): QualityPanelUi? {
+        if (panelItem != ControlPanelItem.QUALITY) return null
+        val labels = wallpaper?.labels("resolution").orEmpty()
+        val rawIndex = wallpaper?.index("resolution") ?: 0
+        val index = if (labels.isEmpty()) 0 else rawIndex.coerceIn(0, labels.lastIndex)
+        val resolutionProgress = if (labels.size <= 1) {
+            0f
+        } else {
+            index.toFloat() / (labels.size - 1).toFloat()
+        }
+        return QualityPanelUi(
+            resolutionLabel = labels.getOrNull(index) ?: "—",
+            resolutionProgress = resolutionProgress.coerceIn(0f, 1f),
+            blurLabel = "${blurPercent}%",
+            blurProgress = blurPercent.toFloat() / BLUR_MAX_PERCENT.toFloat(),
+            focused = qualityScale,
+        )
+    }
+
     private fun currentPanelValue(): String = when (panelItem) {
         ControlPanelItem.BRIGHTNESS -> "$brightnessPercent%"
         ControlPanelItem.GAIN -> formatGainDb(gainDb10)
         ControlPanelItem.TIMER -> formatTimerDraft(timerDraftMinutes)
-        ControlPanelItem.BLUETOOTH -> "Настройки"
-        ControlPanelItem.BLUR -> "$blurPercent%"
-        ControlPanelItem.RESOLUTION,
+        ControlPanelItem.BLUETOOTH -> bluetoothPanelValue()
+        ControlPanelItem.QUALITY -> qualityUi()?.resolutionLabel ?: "—"
         ControlPanelItem.VIDEO,
         ControlPanelItem.SVG -> {
-            val source = wallpapers
+            val source = wallpaper
             val labels = source?.labels(panelItem.key).orEmpty()
             val index = source?.index(panelItem.key) ?: 0
             labels.getOrNull(index.coerceIn(0, labels.lastIndex.coerceAtLeast(0))) ?: "—"
@@ -1001,7 +1196,7 @@ internal class BrightnessGestureEngine(
     private fun currentPanelHint(): String? = when {
         panelItem == ControlPanelItem.GAIN && gainConfirmPending -> GAIN_CONFIRM_HINT
         statusMessage != null -> statusMessage
-        panelItem == ControlPanelItem.BLUETOOTH -> BLUETOOTH_OPEN_HINT
+        panelItem == ControlPanelItem.BLUETOOTH -> bluetoothPanelHint()
         panelItem == ControlPanelItem.TIMER && sliderVisible && timerActive ->
             "Осталось ${formatSleepRemaining(timerRemainingMs)}"
         else -> null
@@ -1015,14 +1210,13 @@ internal class BrightnessGestureEngine(
             ControlPanelItem.GAIN ->
                 ((gainDb10 - GAIN_MIN_DB10).toFloat() /
                     (GAIN_MAX_DB10 - GAIN_MIN_DB10).toFloat()).coerceIn(0f, 1f)
-            ControlPanelItem.BLUR -> blurPercent.toFloat() / BLUR_MAX_PERCENT.toFloat()
+            ControlPanelItem.QUALITY -> null
             ControlPanelItem.TIMER ->
                 timerDraftMinutes.toFloat() / TIMER_DRAFT_MAX_MINUTES.toFloat()
             ControlPanelItem.BLUETOOTH -> null
-            ControlPanelItem.RESOLUTION,
             ControlPanelItem.VIDEO,
             ControlPanelItem.SVG -> {
-                val source = wallpapers ?: return null
+                val source = wallpaper ?: return null
                 val labels = source.labels(panelItem.key)
                 if (labels.isEmpty()) return null
                 val index = source.index(panelItem.key).coerceIn(0, labels.lastIndex)
@@ -1049,5 +1243,6 @@ internal class BrightnessGestureEngine(
         panelValue = currentPanelValue(),
         panelHint = currentPanelHint(),
         panelProgress = currentPanelProgress(),
+        quality = qualityUi(),
     )
 }

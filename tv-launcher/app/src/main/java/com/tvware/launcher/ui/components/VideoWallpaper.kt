@@ -1,5 +1,6 @@
 package com.tvware.launcher.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
@@ -36,6 +37,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.backgroundBlurRadiusDp
 import com.tvware.launcher.data.normalizeWallpaperDivisor
+import com.tvware.launcher.sleep.MAX_BACKDROP_CAPTURE_ATTEMPTS
+import com.tvware.launcher.sleep.cropReducedFrameToRegion
+import com.tvware.launcher.sleep.hasOpaqueVideoPixels
+import com.tvware.launcher.sleep.videoCaptureFrameDimensions
 import java.io.File
 import java.io.IOException
 
@@ -104,6 +109,7 @@ internal fun WallpaperVideoHost(
     DisposableEffect(file, texture, resumed, paused) {
         if (!resumed || paused || texture == null) return@DisposableEffect onDispose {}
         surfaceTracker.workerStarted(texture)
+        VideoWallpaperCapture.markFrameStale()
         val player = SilentVideoWallpaperPlayer(
             file = file,
             surfaceTexture = texture,
@@ -155,25 +161,30 @@ internal fun WallpaperVideoHost(
         ) {
             AndroidView(
                 factory = { ctx ->
+                    val textureView = TextureView(ctx).also { view ->
+                        view.isOpaque = true
+                        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                surfaceTexture = st
+                                VideoWallpaperCapture.attach(view)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                if (surfaceTexture === st) surfaceTexture = null
+                                VideoWallpaperCapture.detach(view)
+                                return surfaceTracker.onSurfaceDestroyed(st)
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                VideoWallpaperCapture.onFrameReady(view)
+                            }
+                        }
+                    }
                     FrameLayout(ctx).apply {
                         addView(
-                            TextureView(ctx).apply {
-                                isOpaque = true
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                        surfaceTexture = st
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        if (surfaceTexture === st) surfaceTexture = null
-                                        return surfaceTracker.onSurfaceDestroyed(st)
-                                    }
-
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                                }
-                            },
+                            textureView,
                             FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT,
                                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -187,6 +198,209 @@ internal fun WallpaperVideoHost(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+/**
+ * One-shot reduced snapshot hook for the panel backdrop: reads only the launcher's own
+ * TextureView after a frame has been rendered, never captures continuously.
+ */
+internal object VideoWallpaperCapture {
+    private class PendingRequest(
+        val region: IntArray,
+        val screenWidth: Int,
+        val screenHeight: Int,
+        val onResult: (Bitmap?) -> Unit,
+        var attempts: Int = 0,
+        var generation: Long = 0L,
+        var scheduled: Boolean = false,
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var textureView: TextureView? = null
+    private var frameReady = false
+    private var pending: PendingRequest? = null
+    private var generation = 0L
+
+    fun attach(view: TextureView) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { attach(view) }
+            return
+        }
+        textureView = view
+        frameReady = false
+        bumpGeneration()
+    }
+
+    fun markFrameStale() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { markFrameStale() }
+            return
+        }
+        frameReady = false
+        bumpGeneration()
+    }
+
+    fun detach(view: TextureView) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { detach(view) }
+            return
+        }
+        if (textureView !== view) return
+        textureView = null
+        frameReady = false
+        bumpGeneration()
+    }
+
+    fun onFrameReady(view: TextureView) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { onFrameReady(view) }
+            return
+        }
+        if (textureView !== view || !isReadable(view)) return
+        frameReady = true
+        val request = pending ?: return
+        if (request.scheduled || request.attempts >= MAX_BACKDROP_CAPTURE_ATTEMPTS) return
+        scheduleReadback(view, request)
+    }
+
+    fun requestCapture(
+        region: IntArray,
+        screenWidth: Int,
+        screenHeight: Int,
+        onResult: (Bitmap?) -> Unit,
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { requestCapture(region, screenWidth, screenHeight, onResult) }
+            return
+        }
+        generation++
+        val request = PendingRequest(
+            region = region.copyOf(),
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            onResult = onResult,
+            generation = generation,
+        )
+        pending = request
+        val view = textureView
+        if (frameReady && view != null && isReadable(view)) {
+            scheduleReadback(view, request)
+        }
+    }
+
+    fun cancelPending() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { cancelPending() }
+            return
+        }
+        generation++
+        pending = null
+    }
+
+    private fun bumpGeneration() {
+        generation++
+        pending?.let {
+            it.generation = generation
+            it.scheduled = false
+        }
+    }
+
+    private fun isReadable(view: TextureView): Boolean =
+        textureView === view &&
+            view.isAttachedToWindow &&
+            view.isAvailable &&
+            view.isShown &&
+            view.visibility == View.VISIBLE &&
+            view.windowVisibility == View.VISIBLE
+
+    private fun scheduleReadback(view: TextureView, request: PendingRequest) {
+        if (request.scheduled) return
+        request.scheduled = true
+        val scheduledGeneration = request.generation
+        mainHandler.post { runReadback(view, request, scheduledGeneration) }
+    }
+
+    private fun runReadback(view: TextureView, request: PendingRequest, scheduledGeneration: Long) {
+        if (pending !== request ||
+            request.generation != scheduledGeneration ||
+            generation != scheduledGeneration
+        ) {
+            if (pending === request) request.scheduled = false
+            return
+        }
+        if (!isReadable(view) || !frameReady) {
+            request.scheduled = false
+            return
+        }
+        request.attempts++
+        val result = readFrame(view, request)
+        val stillValid = pending === request &&
+            request.generation == generation &&
+            isReadable(view)
+        if (!stillValid) {
+            if (result != null && !result.isRecycled) result.recycle()
+            if (pending === request) request.scheduled = false
+            return
+        }
+        request.scheduled = false
+        if (result != null) {
+            pending = null
+            request.onResult(result)
+        } else if (request.attempts >= MAX_BACKDROP_CAPTURE_ATTEMPTS) {
+            pending = null
+            request.onResult(null)
+        }
+    }
+
+    private fun readFrame(view: TextureView, request: PendingRequest): Bitmap? {
+        return runCatching {
+            val region = request.region
+            if (request.screenWidth <= 0 || request.screenHeight <= 0 ||
+                region.size != 4 || region[2] <= 0 || region[3] <= 0
+            ) {
+                return@runCatching null
+            }
+            val frameDims = videoCaptureFrameDimensions(request.screenWidth, request.screenHeight)
+            if (frameDims[0] <= 0 || frameDims[1] <= 0) return@runCatching null
+            val small = Bitmap.createBitmap(frameDims[0], frameDims[1], Bitmap.Config.ARGB_8888)
+            val captured = try {
+                view.getBitmap(small)
+            } catch (_: Throwable) {
+                null
+            }
+            if (captured == null) {
+                small.recycle()
+                null
+            } else {
+                try {
+                    if (!hasOpaqueFrame(captured)) {
+                        null
+                    } else {
+                        cropReducedFrameToRegion(
+                            captured,
+                            request.screenWidth,
+                            request.screenHeight,
+                            region,
+                        )
+                    }
+                } finally {
+                    if (captured !== small && !captured.isRecycled) captured.recycle()
+                    if (!small.isRecycled) small.recycle()
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun hasOpaqueFrame(bitmap: Bitmap): Boolean {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return false
+        val pixels = IntArray(width * height)
+        return runCatching {
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            hasOpaqueVideoPixels(pixels)
+        }.getOrDefault(false)
     }
 }
 

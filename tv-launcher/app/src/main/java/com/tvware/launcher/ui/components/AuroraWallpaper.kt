@@ -1,6 +1,7 @@
 package com.tvware.launcher.ui.components
 
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -25,6 +26,7 @@ import androidx.core.graphics.PathParser
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tvware.launcher.sleep.backdropCaptureDimensions
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -66,7 +68,8 @@ fun AuroraWallpaper(variant: Int, modifier: Modifier = Modifier) {
     var timeSec by remember { mutableFloatStateOf(0f) }
     val animating = visible && resumed && motionAllowed
 
-    LaunchedEffect(animating, renderer) {
+    LaunchedEffect(animating, renderer, index) {
+        AuroraRendererCache.recordTime(index, timeSec)
         if (!animating) return@LaunchedEffect
         var clock = timeSec
         var lastDrawNanos = 0L
@@ -80,6 +83,7 @@ fun AuroraWallpaper(variant: Int, modifier: Modifier = Modifier) {
                         lastDrawNanos = now
                         clock += delta / 1_000_000_000f
                         timeSec = clock
+                        AuroraRendererCache.recordTime(index, clock)
                     }
                 }
             }
@@ -106,8 +110,43 @@ private const val FrameStepNanos = 33_000_000L
 private fun wave(timeSec: Float, periodSec: Float, phase: Float): Float =
     sin(Tau * (timeSec / periodSec + phase))
 
+internal fun captureAuroraWallpaperRegion(
+    variant: Int,
+    screenWidth: Int,
+    screenHeight: Int,
+    region: IntArray,
+): Bitmap? {
+    if (screenWidth <= 0 || screenHeight <= 0) return null
+    val output = backdropCaptureDimensions(region)
+    if (output[0] <= 0 || output[1] <= 0) return null
+    val index = Math.floorMod(variant, AuroraScenes.size)
+    return runCatching {
+        val bitmap = Bitmap.createBitmap(output[0], output[1], Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.scale(
+            output[0] / region[2].toFloat(),
+            output[1] / region[3].toFloat(),
+        )
+        canvas.translate(-region[0].toFloat(), -region[1].toFloat())
+        AuroraRendererCache[index].draw(
+            canvas,
+            screenWidth.toFloat(),
+            screenHeight.toFloat(),
+            AuroraRendererCache.timeFor(index),
+        )
+        bitmap
+    }.getOrNull()
+}
+
 private object AuroraRendererCache {
     private val renderers = arrayOfNulls<AuroraRenderer>(AuroraScenes.size)
+    private val times = FloatArray(AuroraScenes.size)
+
+    fun recordTime(index: Int, timeSec: Float) {
+        if (index in times.indices) times[index] = timeSec
+    }
+
+    fun timeFor(index: Int): Float = times.getOrElse(index) { 0f }
 
     operator fun get(index: Int): AuroraRenderer =
         renderers[index] ?: AuroraRenderer(AuroraScenes[index]).also { renderers[index] = it }

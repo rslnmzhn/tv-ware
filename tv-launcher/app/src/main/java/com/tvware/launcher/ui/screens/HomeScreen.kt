@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,7 @@ import com.tvware.launcher.data.AppInfo
 import com.tvware.launcher.data.BackgroundMode
 import com.tvware.launcher.data.MediaScreenBackground
 import com.tvware.launcher.data.backgroundBlurRadiusDp
+import com.tvware.launcher.sleep.PanelBackdropSource
 import com.tvware.launcher.ui.LauncherUiState
 import com.tvware.launcher.ui.components.AppTile
 import com.tvware.launcher.ui.components.LocalAuroraWallpaperActive
@@ -95,6 +97,10 @@ fun HomeScreen(
     onMediaKeyInteraction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    DisposableEffect(Unit) {
+        PanelBackdropSource.setHomeContentVisible(true)
+        onDispose { PanelBackdropSource.setHomeContentVisible(false) }
+    }
     val firstTileFocus = remember { FocusRequester() }
     var initialFocusRequested by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()

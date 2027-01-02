@@ -24,6 +24,7 @@ import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.BRIGHTNESS_MIN_PERCENT
 import com.tvware.launcher.data.ControlPanelItem
+import com.tvware.launcher.data.QualityPanelUi
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
 import java.io.FileDescriptor
@@ -284,7 +285,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     private fun controlPanelOverlayOffset(): ControlPanelOverlayOffset {
-        val (screenWidth, screenHeight) = remoteDisplaySize()
+        val screenWidth = remoteDisplaySize().first
         val insets = runCatching {
             getSystemService(WindowManager::class.java)
                 ?.currentWindowMetrics
@@ -295,9 +296,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         }.getOrNull()
         return controlPanelOverlayOffsetPx(
             screenWidthPx = screenWidth,
-            screenHeightPx = screenHeight,
             insetLeftPx = insets?.left ?: 0,
-            insetBottomPx = insets?.bottom ?: 0,
         )
     }
 
@@ -368,6 +367,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         panelHint: String?,
         panelProgress: Float?,
         panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
+        quality: QualityPanelUi? = null,
     ) {
         mainHandler.post {
             if (instance !== this) return@post
@@ -417,9 +417,9 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT,
                     ).apply {
-                        gravity = Gravity.BOTTOM or Gravity.START
+                        gravity = controlPanelVerticalGravity()
                         x = offset.xPx
-                        y = offset.yPx
+                        y = 0
                     }
                     runCatching { windowManager.addView(created, params) }
                         .onSuccess {
@@ -427,7 +427,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                         }
                 }
                 if (sliderView === view) {
-                    view.setPanel(panelItem, panelTitle, panelValue, panelHint, panelProgress)
+                    view.setPanel(panelItem, panelTitle, panelValue, panelHint, panelProgress, quality)
                 }
                 removeIndicatorView(windowManager)
             } else {
@@ -498,6 +498,9 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     private fun removeSliderView(windowManager: WindowManager) {
+        PanelBackdropSource.setPanelListener(null)
+        PanelBackdropSource.closePanel()
+        PanelBackdropRenderer.clear()
         sliderView?.let { view ->
             view.release()
             runCatching { windowManager.removeView(view) }
@@ -559,6 +562,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
             panelHint: String?,
             panelProgress: Float?,
             panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
+            quality: QualityPanelUi? = null,
         ) {
             instance?.updateControlPanelInternal(
                 percent = percent,
@@ -569,6 +573,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                 panelHint = panelHint,
                 panelProgress = panelProgress,
                 panelItem = panelItem,
+                quality = quality,
             )
         }
 

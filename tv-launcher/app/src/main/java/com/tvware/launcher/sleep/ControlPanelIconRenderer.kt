@@ -13,7 +13,10 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Draws crisp white vector glyphs and caches small real-blur bitmaps for off-center icons. */
+/**
+ * Draws crisp white vector glyphs for the center/±1 slots and lazily caches small real-blur
+ * bitmaps only for outer ±2 slots that request blur > 0.
+ */
 internal class ControlPanelIconRenderer(
     baseIconPx: Float,
     private val blurRadiusPx: Float,
@@ -69,7 +72,7 @@ internal class ControlPanelIconRenderer(
     }
 
     fun drawBlurred(canvas: Canvas, key: String, centerX: Float, centerY: Float, scale: Float, alpha: Float) {
-        if (alpha <= 0.004f || scale <= 0f) return
+        if (alpha <= 0.004f || scale <= 0f || blurRadiusPx <= 0f) return
         val bitmap = blurred.getOrPut(key) { renderBlurred(key) }
         val half = bitmapSizePx * scale / 2f
         destRect.set(centerX - half, centerY - half, centerX + half, centerY + half)
@@ -110,6 +113,7 @@ internal class ControlPanelIconRenderer(
         "gain" -> buildGain()
         "sleep_timer", "timer" -> buildTimer()
         "bluetooth" -> buildBluetooth()
+        "quality" -> buildQuality()
         "resolution" -> buildResolution()
         "blur" -> buildBlur()
         "video" -> buildVideo()
@@ -206,6 +210,23 @@ internal class ControlPanelIconRenderer(
             lineTo(9.2f, 11.9f)
         }
         return Glyph(strokes = listOf(frame, stand, resize), fills = emptyList())
+    }
+
+    private fun buildQuality(): Glyph {
+        val frame = strokePath {
+            addRoundRect(RectF(2.8f, 4.6f, 21.2f, 17.7f), 2.2f, 2.2f, Path.Direction.CW)
+            moveTo(12f, 17.7f)
+            lineTo(12f, 20.4f)
+            moveTo(8.4f, 20.4f)
+            lineTo(15.6f, 20.4f)
+        }
+        val dots = fillPath {
+            addCircle(8.2f, 9.2f, 1.35f, Path.Direction.CW)
+            addCircle(15.8f, 9.2f, 1.35f, Path.Direction.CW)
+            addCircle(8.2f, 13.4f, 1.35f, Path.Direction.CW)
+            addCircle(15.8f, 13.4f, 1.35f, Path.Direction.CW)
+        }
+        return Glyph(strokes = listOf(frame), fills = listOf(dots))
     }
 
     private fun buildBlur(): Glyph {

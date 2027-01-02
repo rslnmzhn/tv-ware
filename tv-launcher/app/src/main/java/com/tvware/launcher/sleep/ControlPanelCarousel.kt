@@ -1,5 +1,6 @@
 package com.tvware.launcher.sleep
 
+import android.view.Gravity
 import com.tvware.launcher.data.ControlPanelItem
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -8,9 +9,14 @@ import kotlin.math.roundToInt
 internal val CONTROL_PANEL_ITEM_KEYS: List<String> = ControlPanelItem.entries.map { it.key }
 
 internal const val CONTROL_PANEL_OVERSCAN_FRACTION = 0.05f
-internal const val CAROUSEL_MAX_VISIBLE_OFFSET = 1.22f
-internal const val CAROUSEL_NEIGHBOR_SCALE = 0.58f
-internal const val CAROUSEL_NEIGHBOR_ALPHA = 0.42f
+internal const val CAROUSEL_VISIBLE_RADIUS = 2
+internal const val CAROUSEL_FADE_END_OFFSET = 2.5f
+internal const val CAROUSEL_CENTER_SCALE = 1f
+internal const val CAROUSEL_NEIGHBOR_SCALE = 0.75f
+internal const val CAROUSEL_NEIGHBOR_ALPHA = 0.75f
+internal const val CAROUSEL_OUTER_SCALE = 0.5f
+internal const val CAROUSEL_OUTER_ALPHA = 0.5f
+internal const val CONTROL_PANEL_BLUR_RADIUS_DP = 1.5f
 internal const val CAROUSEL_MIN_TEXT_SCALE = 0.72f
 
 internal fun controlPanelIndexForKey(key: String): Int {
@@ -19,7 +25,7 @@ internal fun controlPanelIndexForKey(key: String): Int {
 }
 
 internal fun controlPanelHasScale(key: String, progress: Float?): Boolean =
-    key != "bluetooth" && progress != null
+    key != "bluetooth" && key != "quality" && progress != null
 
 internal data class CarouselSlot(
     val itemIndex: Int,
@@ -36,40 +42,51 @@ internal fun computeCarouselSlots(
     count: Int = CONTROL_PANEL_ITEM_KEYS.size,
 ): List<CarouselSlot> {
     if (count <= 0 || !position.isFinite()) return emptyList()
-    val slots = ArrayList<CarouselSlot>(3)
     val half = count / 2f
+    val nearest = ArrayList<Pair<Int, Float>>(count)
     for (item in 0 until count) {
         val raw = (item - position) % count
         val normalized = if (raw < 0f) raw + count else raw
-        val offset = if (normalized >= half) normalized - count else normalized
+        val signed = if (normalized >= half) normalized - count else normalized
+        val offset = if (signed == 0f) 0f else signed
+        if (abs(offset) < CAROUSEL_FADE_END_OFFSET) nearest.add(item to offset)
+    }
+    val visible = nearest
+        .sortedBy { abs(it.second) }
+        .take(CAROUSEL_VISIBLE_RADIUS * 2 + 1)
+    val maxOffset = CAROUSEL_VISIBLE_RADIUS.toFloat()
+    val slots = ArrayList<CarouselSlot>(visible.size)
+    for ((item, offset) in visible) {
         val distance = abs(offset)
-        if (distance > CAROUSEL_MAX_VISIBLE_OFFSET) continue
-        val inside = distance <= 1f
-        val scale = if (inside) {
-            lerp(1f, CAROUSEL_NEIGHBOR_SCALE, smoothStep(distance))
+        val scale: Float
+        val alpha: Float
+        val blur: Float
+        if (distance <= 1f) {
+            val inward = smoothStep(distance)
+            scale = lerp(CAROUSEL_CENTER_SCALE, CAROUSEL_NEIGHBOR_SCALE, inward)
+            alpha = lerp(1f, CAROUSEL_NEIGHBOR_ALPHA, inward)
+            blur = 0f
+        } else if (distance <= CAROUSEL_VISIBLE_RADIUS) {
+            val outward = smoothStep(distance - 1f)
+            scale = lerp(CAROUSEL_NEIGHBOR_SCALE, CAROUSEL_OUTER_SCALE, outward)
+            alpha = lerp(CAROUSEL_NEIGHBOR_ALPHA, CAROUSEL_OUTER_ALPHA, outward)
+            blur = outward
         } else {
-            lerp(
-                CAROUSEL_NEIGHBOR_SCALE,
-                0.50f,
-                smoothStep((distance - 1f) / (CAROUSEL_MAX_VISIBLE_OFFSET - 1f)),
+            val fade = smoothStep(
+                (distance - CAROUSEL_VISIBLE_RADIUS) /
+                    (CAROUSEL_FADE_END_OFFSET - CAROUSEL_VISIBLE_RADIUS),
             )
-        }
-        val alpha = if (inside) {
-            lerp(1f, CAROUSEL_NEIGHBOR_ALPHA, smoothStep(distance))
-        } else {
-            lerp(
-                CAROUSEL_NEIGHBOR_ALPHA,
-                0f,
-                smoothStep((distance - 1f) / (CAROUSEL_MAX_VISIBLE_OFFSET - 1f)),
-            )
+            scale = CAROUSEL_OUTER_SCALE
+            alpha = lerp(CAROUSEL_OUTER_ALPHA, 0f, fade)
+            blur = 1f
         }
         slots.add(
             CarouselSlot(
                 itemIndex = item,
-                offset = offset,
+                offset = offset.coerceIn(-maxOffset, maxOffset),
                 scale = scale,
                 alpha = alpha,
-                blur = if (inside) smoothStep(distance) else 1f,
+                blur = blur,
             ),
         )
     }
@@ -142,27 +159,42 @@ internal fun controlPanelOutgoingAlpha(distanceToTargetSlots: Float): Float {
 
 internal data class ControlPanelLayout(
     val widthDp: Int = 360,
-    val heightDp: Int = 204,
-    val centerYdp: Float = 102f,
-    val slotSpacingDp: Float = 64f,
+    val heightDp: Int = 300,
+    val centerYdp: Float = 150f,
+    val slotSpacingDp: Float = 54f,
     val iconSizeDp: Float = 44f,
     val iconLeftDp: Float = 17f,
     val textLeftDp: Float = 72f,
     val rightPaddingDp: Float = 14f,
-    val scaleYdp: Float = 139f,
-    val blurredPaddingDp: Float = 16f,
-    val blurRadiusDp: Float = 6f,
+    val scaleYdp: Float = 212f,
+    val scaleSpacingDp: Float = 38f,
+    val scaleArrowHeadDp: Float = 3.8f,
+    val scaleArrowShadowDyDp: Float = 1.2f,
+    val qualityLabelBaselineOffsetDp: Float = 13f,
+    val qualityLabelAscentDp: Float = 14f,
+    val qualityMinGapDp: Float = 2f,
+    val qualityBottomMarginDp: Float = 8f,
+    val blurredPaddingDp: Float = 8f,
+    val blurRadiusDp: Float = CONTROL_PANEL_BLUR_RADIUS_DP,
+    val glassCornerRadiusDp: Float = 28f,
+    val glassBorderDp: Float = 1f,
 ) {
     val iconCenterXdp: Float get() = iconLeftDp + iconSizeDp / 2f
     val maxTextWidthDp: Float get() = widthDp - textLeftDp - rightPaddingDp
-    val scaleLeftDp: Float get() = iconLeftDp
+    val scaleLeftDp: Float get() = textLeftDp
     val scaleRightDp: Float get() = widthDp - rightPaddingDp
-    val titleBaselineDp: Float get() = centerYdp - 8f
-    val valueBaselineDp: Float get() = centerYdp + 24f
-    val hintBaselineDp: Float get() = centerYdp + 56f
+    val secondScaleYdp: Float get() = scaleYdp + scaleSpacingDp
+    val titleBaselineDp: Float get() = centerYdp - 32f
+    val valueBaselineDp: Float get() = centerYdp + 2f
+    val hintBaselineDp: Float get() = centerYdp + 32f
 
     fun iconCenterYdp(offset: Float): Float = centerYdp + offset * slotSpacingDp
 }
+
+internal fun controlPanelBlurRadiusDp(slotBlur: Float): Float =
+    slotBlur.coerceIn(0f, 1f) * CONTROL_PANEL_BLUR_RADIUS_DP
+
+internal fun controlPanelVerticalGravity(): Int = Gravity.START or Gravity.CENTER_VERTICAL
 
 internal fun fitTextScale(
     measuredWidth: Float,
@@ -176,21 +208,16 @@ internal fun fitTextScale(
     return (maxWidth / measuredWidth).coerceIn(minScale, 1f)
 }
 
-internal data class ControlPanelOverlayOffset(val xPx: Int, val yPx: Int)
+internal data class ControlPanelOverlayOffset(val xPx: Int)
 
 internal fun controlPanelOverlayOffsetPx(
     screenWidthPx: Int,
-    screenHeightPx: Int,
     insetLeftPx: Int = 0,
-    insetBottomPx: Int = 0,
 ): ControlPanelOverlayOffset {
     val safeWidth = screenWidthPx.coerceAtLeast(0)
-    val safeHeight = screenHeightPx.coerceAtLeast(0)
     val overscanX = ceil(safeWidth * CONTROL_PANEL_OVERSCAN_FRACTION).toInt()
-    val overscanY = ceil(safeHeight * CONTROL_PANEL_OVERSCAN_FRACTION).toInt()
     val x = maxOf(overscanX, insetLeftPx.coerceAtLeast(0))
-    val y = maxOf(overscanY, insetBottomPx.coerceAtLeast(0))
-    return ControlPanelOverlayOffset(x, y)
+    return ControlPanelOverlayOffset(x)
 }
 
 private fun lerp(start: Float, end: Float, fraction: Float): Float =
