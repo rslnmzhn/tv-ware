@@ -16,12 +16,14 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
 import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.data.BRIGHTNESS_MAX_PERCENT
 import com.tvware.launcher.data.BRIGHTNESS_MIN_PERCENT
+import com.tvware.launcher.data.ControlPanelItem
 import com.tvware.launcher.data.brightnessOverlayAlpha
 import com.tvware.launcher.data.formatSleepWarning
 import java.io.FileDescriptor
@@ -281,6 +283,24 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         return metrics.widthPixels to metrics.heightPixels
     }
 
+    private fun controlPanelOverlayOffset(): ControlPanelOverlayOffset {
+        val (screenWidth, screenHeight) = remoteDisplaySize()
+        val insets = runCatching {
+            getSystemService(WindowManager::class.java)
+                ?.currentWindowMetrics
+                ?.windowInsets
+                ?.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+        }.getOrNull()
+        return controlPanelOverlayOffsetPx(
+            screenWidthPx = screenWidth,
+            screenHeightPx = screenHeight,
+            insetLeftPx = insets?.left ?: 0,
+            insetBottomPx = insets?.bottom ?: 0,
+        )
+    }
+
     fun showWarningOverlay(remainingMs: Long) {
         val text = formatSleepWarning(remainingMs)
         mainHandler.post {
@@ -335,6 +355,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
             } else {
                 null
             },
+            panelItem = ControlPanelItem.BRIGHTNESS,
         )
     }
 
@@ -346,6 +367,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
         panelValue: String,
         panelHint: String?,
         panelProgress: Float?,
+        panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
     ) {
         mainHandler.post {
             if (instance !== this) return@post
@@ -384,6 +406,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
 
             if (panelVisible) {
                 val view = sliderView ?: BrightnessSliderView(this).also { created ->
+                    val offset = controlPanelOverlayOffset()
                     val params = WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -394,8 +417,9 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT,
                     ).apply {
-                        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                        y = dp(120)
+                        gravity = Gravity.BOTTOM or Gravity.START
+                        x = offset.xPx
+                        y = offset.yPx
                     }
                     runCatching { windowManager.addView(created, params) }
                         .onSuccess {
@@ -403,7 +427,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                         }
                 }
                 if (sliderView === view) {
-                    view.setPanel(panelTitle, panelValue, panelHint, panelProgress)
+                    view.setPanel(panelItem, panelTitle, panelValue, panelHint, panelProgress)
                 }
                 removeIndicatorView(windowManager)
             } else {
@@ -456,6 +480,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
             dimAlpha = -1
             indicatorView = null
             lastIndicatorText = null
+            sliderView?.release()
             sliderView = null
         }
     }
@@ -473,7 +498,10 @@ class SleepTimerAccessibilityService : AccessibilityService() {
     }
 
     private fun removeSliderView(windowManager: WindowManager) {
-        sliderView?.let { view -> runCatching { windowManager.removeView(view) } }
+        sliderView?.let { view ->
+            view.release()
+            runCatching { windowManager.removeView(view) }
+        }
         sliderView = null
     }
 
@@ -530,6 +558,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
             panelValue: String,
             panelHint: String?,
             panelProgress: Float?,
+            panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
         ) {
             instance?.updateControlPanelInternal(
                 percent = percent,
@@ -539,6 +568,7 @@ class SleepTimerAccessibilityService : AccessibilityService() {
                 panelValue = panelValue,
                 panelHint = panelHint,
                 panelProgress = panelProgress,
+                panelItem = panelItem,
             )
         }
 

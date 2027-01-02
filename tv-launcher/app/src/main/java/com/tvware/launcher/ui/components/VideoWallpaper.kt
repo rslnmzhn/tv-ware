@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +28,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -71,7 +72,6 @@ internal fun WallpaperVideoHost(
     resolutionDivisor: Int = 1,
     paused: Boolean = false,
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -93,23 +93,37 @@ internal fun WallpaperVideoHost(
     val currentOnFailed by rememberUpdatedState(onFailed)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val blurCache = remember { VideoWallpaperBlurCache() }
+    val surfaceTracker = remember(mainHandler) {
+        VideoWallpaperSurfaceTracker<SurfaceTexture> { texture ->
+            mainHandler.post { texture.release() }
+        }
+    }
     val divisor = normalizeWallpaperDivisor(resolutionDivisor)
 
     val texture = surfaceTexture
     DisposableEffect(file, texture, resumed, paused) {
         if (!resumed || paused || texture == null) return@DisposableEffect onDispose {}
+        surfaceTracker.workerStarted(texture)
         val player = SilentVideoWallpaperPlayer(
             file = file,
             surfaceTexture = texture,
             onFailure = { mainHandler.post { currentOnFailed() } },
+            onExited = { surfaceTracker.workerExited(texture) },
         )
-        player.start()
+        try {
+            player.start()
+        } catch (error: Throwable) {
+            surfaceTracker.workerExited(texture)
+            throw error
+        }
         onDispose { player.stop() }
     }
 
-    // The texture layer is laid out and blurred at screen/divisor, then scaled
-    // up uniformly; blur radius is divided accordingly to keep the same look.
-    // The decoder keeps the original MediaFormat (no KEY_WIDTH/HEIGHT rewrite).
+    // The native container is laid out at screen/divisor and given a hardware
+    // layer, so HWUI must rasterize the TextureView at the reduced size even
+    // with blur=0. Blur is applied to that container in reduced pixels, then
+    // the Compose layer scales it uniformly back to the full screen. The
+    // decoder keeps the original MediaFormat (no KEY_WIDTH/HEIGHT rewrite).
     BoxWithConstraints(modifier = modifier) {
         val layerWidth = maxWidth / divisor.toFloat()
         val layerHeight = maxHeight / divisor.toFloat()
@@ -119,78 +133,172 @@ internal fun WallpaperVideoHost(
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(layerWidth, layerHeight)
-                .graphicsLayer {
-                    // Uniform centered scale keeps the reduced layer edge-to-edge without stretching.
-                    val scale = wallpaperLayerScale(
-                        parentWidthPx,
-                        parentHeightPx,
-                        size.width,
-                        size.height,
-                        divisor,
-                    )
-                    scaleX = scale
-                    scaleY = scale
-                    transformOrigin = TransformOrigin.Center
-                },
+                .then(
+                    if (divisor > 1) {
+                        Modifier.graphicsLayer {
+                            // Uniform centered scale keeps the reduced layer edge-to-edge without stretching.
+                            val scale = wallpaperLayerScale(
+                                parentWidthPx,
+                                parentHeightPx,
+                                size.width,
+                                size.height,
+                                divisor,
+                            )
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin.Center
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             AndroidView(
-                factory = {
-                    TextureView(context).apply {
-                        isOpaque = true
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                surfaceTexture = st
-                            }
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        addView(
+                            TextureView(ctx).apply {
+                                isOpaque = true
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        surfaceTexture = st
+                                    }
 
-                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
 
-                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                if (surfaceTexture === st) surfaceTexture = null
-                                return true
-                            }
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        if (surfaceTexture === st) surfaceTexture = null
+                                        return surfaceTracker.onSurfaceDestroyed(st)
+                                    }
 
-                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                        }
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                }
+                            },
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
                     }
                 },
-                update = { view -> applyVideoWallpaperBlur(view, blurPercent, blurCache, divisor) },
+                update = { container ->
+                    applyVideoWallpaperLayer(container, blurPercent, blurCache, divisor)
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
 }
 
-internal class VideoWallpaperBlurCache {
-    private var appliedRadiusPx = Float.NaN
+internal data class VideoWallpaperLayerPlan(
+    val blurRadiusPx: Float,
+    val hardwareLayer: Boolean,
+)
 
-    /** Returns the blur radius in px to apply, or null when the view already has it. */
-    fun radiusPxToApply(percent: Int, density: Float, resolutionDivisor: Int = 1): Float? {
-        val divisor = normalizeWallpaperDivisor(resolutionDivisor)
-        val radiusDp = backgroundBlurRadiusDp(percent)
-        val radiusPx = if (radiusDp <= 0f) 0f else radiusDp * density / divisor
-        if (radiusPx == appliedRadiusPx) return null
-        appliedRadiusPx = radiusPx
-        return radiusPx
+internal fun resolveVideoWallpaperLayerPlan(
+    percent: Int,
+    density: Float,
+    resolutionDivisor: Int = 1,
+): VideoWallpaperLayerPlan {
+    val divisor = normalizeWallpaperDivisor(resolutionDivisor)
+    val radiusDp = backgroundBlurRadiusDp(percent)
+    val radiusPx = if (radiusDp <= 0f) 0f else radiusDp * density / divisor
+    return VideoWallpaperLayerPlan(
+        blurRadiusPx = radiusPx,
+        hardwareLayer = divisor > 1 || radiusPx > 0f,
+    )
+}
+
+internal class VideoWallpaperBlurCache {
+    private var appliedContainer: Any? = null
+    private var appliedPlan: VideoWallpaperLayerPlan? = null
+
+    /** Returns the layer plan to apply, or null when [container] already has it. */
+    fun planToApply(
+        container: Any,
+        percent: Int,
+        density: Float,
+        resolutionDivisor: Int = 1,
+    ): VideoWallpaperLayerPlan? {
+        val plan = resolveVideoWallpaperLayerPlan(percent, density, resolutionDivisor)
+        if (container === appliedContainer && plan == appliedPlan) return null
+        appliedContainer = container
+        appliedPlan = plan
+        return plan
     }
 }
 
-internal fun applyVideoWallpaperBlur(
-    view: TextureView,
+/**
+ * Delays SurfaceTexture.release() when a worker still owns it. Returning false
+ * from onSurfaceTextureDestroyed transfers release ownership to this tracker.
+ */
+internal class VideoWallpaperSurfaceTracker<T : Any>(
+    private val releaseSurface: (T) -> Unit,
+) {
+    private class Entry {
+        var workers = 0
+        var destroyed = false
+    }
+
+    private val lock = Any()
+    private val entries = HashMap<T, Entry>()
+
+    fun workerStarted(surface: T) {
+        synchronized(lock) {
+            entries.getOrPut(surface) { Entry() }.workers++
+        }
+    }
+
+    fun workerExited(surface: T) {
+        var release = false
+        synchronized(lock) {
+            val entry = entries[surface] ?: return
+            entry.workers--
+            if (entry.workers <= 0) {
+                entries.remove(surface)
+                release = entry.destroyed
+            }
+        }
+        if (release) releaseSurface(surface)
+    }
+
+    /** True when the framework can release immediately; false defers release until workers exit. */
+    fun onSurfaceDestroyed(surface: T): Boolean {
+        synchronized(lock) {
+            val entry = entries[surface]
+            if (entry != null && entry.workers > 0) {
+                entry.destroyed = true
+                return false
+            }
+            entries.remove(surface)
+            return true
+        }
+    }
+}
+
+internal fun applyVideoWallpaperLayer(
+    container: FrameLayout,
     percent: Int,
     cache: VideoWallpaperBlurCache,
     resolutionDivisor: Int = 1,
 ) {
-    val radiusPx = cache.radiusPxToApply(
+    val plan = cache.planToApply(
+        container,
         percent,
-        view.resources.displayMetrics.density,
+        container.resources.displayMetrics.density,
         resolutionDivisor,
     ) ?: return
-    val effect = if (radiusPx <= 0f) {
+    container.setLayerType(
+        if (plan.hardwareLayer) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
+        null,
+    )
+    val effect = if (plan.blurRadiusPx <= 0f) {
         null
     } else {
-        RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
+        RenderEffect.createBlurEffect(plan.blurRadiusPx, plan.blurRadiusPx, Shader.TileMode.CLAMP)
     }
-    view.setRenderEffect(effect)
+    // RenderEffect + layer live on the native parent, never on TextureView.
+    container.setRenderEffect(effect)
 }
 
 internal class WallpaperPlaybackClock {
@@ -229,6 +337,7 @@ private class SilentVideoWallpaperPlayer(
     private val file: File,
     private val surfaceTexture: SurfaceTexture,
     private val onFailure: () -> Unit,
+    private val onExited: () -> Unit = {},
 ) {
     @Volatile
     private var running = true
@@ -236,7 +345,13 @@ private class SilentVideoWallpaperPlayer(
 
     fun start() {
         if (thread != null) return
-        thread = Thread(::runLoop, "tv-wallpaper-video").apply {
+        thread = Thread({
+            try {
+                runLoop()
+            } finally {
+                onExited()
+            }
+        }, "tv-wallpaper-video").apply {
             isDaemon = true
             start()
         }

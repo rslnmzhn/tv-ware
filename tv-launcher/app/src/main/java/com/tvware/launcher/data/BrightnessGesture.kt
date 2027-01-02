@@ -5,6 +5,8 @@ import kotlin.math.abs
 
 internal const val BRIGHTNESS_MIN_PERCENT = 15
 internal const val BRIGHTNESS_MAX_PERCENT = 100
+internal const val BLUR_MIN_PERCENT = 0
+internal const val BLUR_MAX_PERCENT = 100
 internal const val BRIGHTNESS_INDICATOR_HIDE_MS = 1_500L
 internal const val MUTE_LONG_PRESS_MS = 1_000L
 internal const val MUTE_MAX_HOLD_MS = 12_000L
@@ -20,9 +22,18 @@ internal const val MUTE_BOUNCE_TIMEOUT_MS = 500L
 internal const val GAIN_MIN_DB10 = -600
 internal const val GAIN_MAX_DB10 = 180
 internal const val GAIN_CONFIRM_THRESHOLD_DB10 = 60
-internal const val GAIN_CONFIRM_HINT = "OK — выше +6 дБ"
+internal const val GAIN_CONFIRM_HINT = "Отпустите и нажмите вправо"
 internal const val GAIN_ERROR_HINT = "Ошибка усиления"
 internal const val GAIN_CONTROL_LOST_HINT = "Нет управления усилением"
+
+internal const val TIMER_DRAFT_OFF_MINUTES = 0
+internal const val TIMER_DRAFT_MIN_MINUTES = 10
+internal const val TIMER_DRAFT_MAX_MINUTES = 240
+internal const val TIMER_DRAFT_STEP_MINUTES = 10
+internal const val TIMER_START_FAILED_HINT = "Не удалось: служба сна недоступна"
+internal const val BLUETOOTH_OPEN_HINT = "OK — открыть настройки"
+internal const val BLUETOOTH_OPEN_FAILED_HINT = "Не удалось открыть настройки"
+internal const val PANEL_STATUS_DURATION_MS = 2_000L
 
 internal const val KEYCODE_VOLUME_MUTE = 164
 internal const val KEYCODE_VOLUME_UP = 24
@@ -33,15 +44,45 @@ internal const val KEYCODE_DPAD_CENTER = 23
 internal const val KEYCODE_DPAD_UP = 19
 internal const val KEYCODE_DPAD_DOWN = 20
 internal const val KEYCODE_ENTER = 66
+internal const val KEYCODE_NUMPAD_ENTER = 160
 internal const val KEYCODE_BACK = 4
 private const val NO_KEY_TIME_MS = -1_000_000_000_000L
 
 enum class ControlPanelItem(val key: String, val title: String) {
     BRIGHTNESS("brightness", "Яркость"),
     GAIN("gain", "Усиление"),
-    RESOLUTION("resolution", "Разрешение + блюр"),
+    TIMER("sleep_timer", "Таймер сна"),
+    BLUETOOTH("bluetooth", "Bluetooth"),
+    RESOLUTION("resolution", "Разрешение видео"),
+    BLUR("blur", "Размытие обоев"),
     VIDEO("video", "Видеообои"),
     SVG("svg", "SVG-анимации"),
+}
+
+/** Stable-key lookup; missing/unknown keys (including future items) fall back to brightness. */
+internal fun controlPanelItemForKey(key: String?): ControlPanelItem =
+    ControlPanelItem.entries.firstOrNull { it.key == key } ?: ControlPanelItem.BRIGHTNESS
+
+internal sealed interface TimerAction {
+    data object Cancel : TimerAction
+    data class Start(val minutes: Int) : TimerAction
+}
+
+internal fun formatTimerDraft(minutes: Int): String {
+    val clamped = ((minutes.coerceIn(0, TIMER_DRAFT_MAX_MINUTES) + TIMER_DRAFT_STEP_MINUTES / 2) /
+        TIMER_DRAFT_STEP_MINUTES) * TIMER_DRAFT_STEP_MINUTES
+    return if (clamped == TIMER_DRAFT_OFF_MINUTES) "Выкл." else "$clamped мин"
+}
+
+internal fun timerDraftMinutesForState(active: Boolean, remainingMs: Long): Int {
+    if (!active) return TIMER_DRAFT_OFF_MINUTES
+    val minutes = (remainingMs.coerceAtLeast(0L) + 59_999L) / 60_000L
+    val roundedUp = ((minutes + TIMER_DRAFT_STEP_MINUTES - 1) / TIMER_DRAFT_STEP_MINUTES) *
+        TIMER_DRAFT_STEP_MINUTES
+    return roundedUp.coerceIn(
+        TIMER_DRAFT_MIN_MINUTES.toLong(),
+        TIMER_DRAFT_MAX_MINUTES.toLong(),
+    ).toInt()
 }
 
 /** Adapter over WallpaperControls so the gesture engine stays pure and unit-testable. */
@@ -270,6 +311,12 @@ internal fun controlPanelHintFor(
 internal fun isBrightnessSliderAdjustKey(keyCode: Int): Boolean =
     keyCode == KEYCODE_DPAD_LEFT || keyCode == KEYCODE_DPAD_RIGHT
 
+internal fun isControlPanelCloseKey(keyCode: Int): Boolean =
+    keyCode == KEYCODE_BACK ||
+        keyCode == KEYCODE_DPAD_CENTER ||
+        keyCode == KEYCODE_ENTER ||
+        keyCode == KEYCODE_NUMPAD_ENTER
+
 /** Black overlay opacity for a brightness percentage: 100% -> 0, 15% -> 0.85. */
 internal fun brightnessOverlayAlpha(percent: Int): Float =
     (BRIGHTNESS_MAX_PERCENT - percent.coerceIn(BRIGHTNESS_MIN_PERCENT, BRIGHTNESS_MAX_PERCENT)) / 100f
@@ -294,22 +341,29 @@ data class BrightnessGestureUiState(
     val panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
     val gainDb10: Int = 0,
     val gainConfirmPending: Boolean = false,
+    val blurPercent: Int = BLUR_MIN_PERCENT,
+    val timerActive: Boolean = false,
+    val timerRemainingMs: Long = 0L,
+    val timerDraftMinutes: Int = TIMER_DRAFT_OFF_MINUTES,
+    val statusMessage: String? = null,
     val panelTitle: String = ControlPanelItem.BRIGHTNESS.title,
     val panelValue: String = "$BRIGHTNESS_MAX_PERCENT%",
     val panelHint: String? = null,
+    val panelProgress: Float? = null,
 )
 
 /**
  * Pure MUTE cyclic control-panel state machine. VOL is never handled here or in the service.
  *
  * - Option enabled + short VOLUME_MUTE (<1 s): SHORT_MUTE once on release.
- * - Option enabled + held VOLUME_MUTE (~1 s): opens the panel on brightness without touching
- *   audio; the panel stays open after MUTE release.
- * - Panel open: DPAD up/down cycle Яркость → Усиление → Разрешение + блюр → Видеообои →
- *   SVG-анимации; left/right step/repeat numeric items with acceleration (gain 0.1 dB) and cycle
- *   wallpaper items only on explicit presses; OK resets gain (or confirms > +6 dB at the boundary);
- *   Back closes; ~5 s idle closes. Every key event while open (and its repeats/UP tail) is consumed
- *   so nothing leaks to the foreground app.
+ * - Option enabled + held VOLUME_MUTE (~1 s): opens the panel on the last selected item without
+ *   touching audio; the panel stays open after MUTE release.
+ * - Panel open: DPAD up/down cycle eight items: Яркость → Усиление → Таймер сна → Bluetooth →
+ *   Разрешение видео → Размытие обоев → Видеообои → SVG-анимации; left/right step/repeat numeric
+ *   items (brightness, gain, blur, timer draft) and cycle wallpaper items only on explicit presses.
+ *   OK/Enter/NumpadEnter/Back close on fresh DOWN; OK applies the edited timer choice or asks the
+ *   controller to open Bluetooth settings before closing; Back closes without applying; ~5 s idle
+ *   closes. Every key event while open (and its repeats/UP tail) is consumed so nothing leaks.
  * - Outside the panel arrows/center and VOL pass through untouched. MUTE is never intercepted
  *   when the option is disabled.
  * - Manual fallback open and direct brightness adjustments work regardless of mute/option.
@@ -318,6 +372,8 @@ internal class BrightnessGestureEngine(
     initialEnabled: Boolean = true,
     initialBrightnessPercent: Int = BRIGHTNESS_MAX_PERCENT,
     initialGainDb10: Int = 0,
+    initialBlurPercent: Int = BLUR_MIN_PERCENT,
+    initialPanelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS,
     private val wallpapers: WallpaperSelectionSource? = null,
 ) {
     var enabled: Boolean = initialEnabled
@@ -327,13 +383,27 @@ internal class BrightnessGestureEngine(
         BRIGHTNESS_MAX_PERCENT,
     )
         private set
-    var panelItem: ControlPanelItem = ControlPanelItem.BRIGHTNESS
+    var panelItem: ControlPanelItem = initialPanelItem
         private set
     var gainDb10: Int = initialGainDb10.coerceIn(GAIN_MIN_DB10, GAIN_MAX_DB10)
         private set
     var gainConfirmPending: Boolean = false
         private set
     var gainConfirmedAboveLimit: Boolean = gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10
+        private set
+    var blurPercent: Int = initialBlurPercent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        private set
+    var timerActive: Boolean = false
+        private set
+    var timerRemainingMs: Long = 0L
+        private set
+    var timerEndAtMs: Long = 0L
+        private set
+    var timerDraftMinutes: Int = TIMER_DRAFT_OFF_MINUTES
+        private set
+    var statusMessage: String? = null
+        private set
+    var statusHideAtMs: Long = 0L
         private set
     var indicatorVisible: Boolean = false
         private set
@@ -361,6 +431,9 @@ internal class BrightnessGestureEngine(
     private var muteBounceAtMs = NO_KEY_TIME_MS
     private var lastMuteUpAtMs = NO_KEY_TIME_MS
     private var closeGuardUntilMs = 0L
+    private var timerDraftBaselineMinutes = TIMER_DRAFT_OFF_MINUTES
+    private var pendingTimerAction: TimerAction? = null
+    private var pendingBluetoothSettings = false
     private val suppressedKeys = HashSet<Int>(4)
     private val lastSliderKeyUpAtMs = HashMap<Int, Long>(4)
 
@@ -390,17 +463,23 @@ internal class BrightnessGestureEngine(
             } else {
                 gainDb10 > GAIN_MIN_DB10
             }
+            ControlPanelItem.BLUR -> if (direction > 0) {
+                blurPercent < BLUR_MAX_PERCENT
+            } else {
+                blurPercent > BLUR_MIN_PERCENT
+            }
+            ControlPanelItem.TIMER -> if (direction > 0) {
+                timerDraftMinutes < TIMER_DRAFT_MAX_MINUTES
+            } else {
+                timerDraftMinutes > TIMER_DRAFT_OFF_MINUTES
+            }
             else -> false
         }
     }
 
     private fun canIncreaseGain(): Boolean {
         if (gainDb10 >= GAIN_MAX_DB10) return false
-        if (gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10 && !gainConfirmedAboveLimit) return false
-        if (gainDb10 == GAIN_CONFIRM_THRESHOLD_DB10 && !gainConfirmedAboveLimit) {
-            // Keep one repeat tick scheduled so holding right shows the OK prompt without stepping.
-            return !gainConfirmPending
-        }
+        if (!gainConfirmedAboveLimit && gainDb10 >= GAIN_CONFIRM_THRESHOLD_DB10) return false
         return true
     }
 
@@ -409,16 +488,27 @@ internal class BrightnessGestureEngine(
         indicatorHideAtMs = nowMs + BRIGHTNESS_INDICATOR_HIDE_MS
     }
 
+    private fun resetTimerDraft() {
+        timerDraftMinutes = TIMER_DRAFT_OFF_MINUTES
+        timerDraftBaselineMinutes = TIMER_DRAFT_OFF_MINUTES
+    }
+
+    private fun initTimerDraftFromState() {
+        val candidate = timerDraftMinutesForState(timerActive, timerRemainingMs)
+        timerDraftMinutes = candidate
+        timerDraftBaselineMinutes = candidate
+    }
+
     private fun openSlider(nowMs: Long) {
         sliderVisible = true
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
         indicatorVisible = false
         indicatorHideAtMs = 0L
-        panelItem = ControlPanelItem.BRIGHTNESS
         gainConfirmPending = false
         activeSliderKey = null
         repeatStartAtMs = 0L
         closeGuardUntilMs = 0L
+        if (panelItem == ControlPanelItem.TIMER) initTimerDraftFromState() else resetTimerDraft()
     }
 
     private fun closeSlider(nowMs: Long) {
@@ -427,6 +517,7 @@ internal class BrightnessGestureEngine(
         activeSliderKey = null
         repeatStartAtMs = 0L
         gainConfirmPending = false
+        resetTimerDraft()
         closeGuardUntilMs = nowMs + MUTE_KEY_DEBOUNCE_MS
     }
 
@@ -437,10 +528,22 @@ internal class BrightnessGestureEngine(
 
     private fun cyclePanelItem(direction: Int, nowMs: Long) {
         val items = ControlPanelItem.entries
+        if (panelItem == ControlPanelItem.TIMER) resetTimerDraft()
         panelItem = items[Math.floorMod(panelItem.ordinal + direction, items.size)]
         gainConfirmPending = false
+        if (panelItem == ControlPanelItem.TIMER) initTimerDraftFromState() else resetTimerDraft()
         stopRepeat()
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+    }
+
+    private fun changeTimerDraft(direction: Int, step: Int, nowMs: Long): Boolean {
+        val optionCount = TIMER_DRAFT_MAX_MINUTES / TIMER_DRAFT_STEP_MINUTES + 1
+        val current = (timerDraftMinutes / TIMER_DRAFT_STEP_MINUTES).coerceIn(0, optionCount - 1)
+        // Clamp at the ends: Off and 240 never wrap into accidental cancel/restart.
+        val next = (current + direction * step).coerceIn(0, optionCount - 1)
+        timerDraftMinutes = next * TIMER_DRAFT_STEP_MINUTES
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        return next != current
     }
 
     private fun cycleWallpaper(direction: Int, nowMs: Long): Boolean {
@@ -483,52 +586,63 @@ internal class BrightnessGestureEngine(
         return true
     }
 
-    private fun applyGainStep(direction: Int, step: Int, nowMs: Long): Boolean {
+    private fun applyBlurStep(direction: Int, step: Int, nowMs: Long): Boolean {
+        val next = (blurPercent + direction * step).coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        if (next == blurPercent) return false
+        blurPercent = next
+        return true
+    }
+
+    private fun applyGainStep(direction: Int, step: Int, nowMs: Long, explicit: Boolean): Boolean {
         var target = gainDb10 + direction * step
         if (direction > 0) {
-            if (!gainConfirmedAboveLimit && target > GAIN_CONFIRM_THRESHOLD_DB10) {
+            if (!gainConfirmedAboveLimit) {
                 if (gainDb10 >= GAIN_CONFIRM_THRESHOLD_DB10) {
-                    gainConfirmPending = true
-                    sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
-                    return false
+                    if (!explicit) {
+                        gainConfirmPending = true
+                        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+                        return false
+                    }
+                    if (!gainConfirmPending) {
+                        gainConfirmPending = true
+                        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+                        return false
+                    }
+                    gainConfirmedAboveLimit = true
+                    gainConfirmPending = false
+                } else if (target > GAIN_CONFIRM_THRESHOLD_DB10) {
+                    target = GAIN_CONFIRM_THRESHOLD_DB10
                 }
-                target = GAIN_CONFIRM_THRESHOLD_DB10
             }
             target = target.coerceAtMost(GAIN_MAX_DB10)
         } else {
             target = target.coerceAtLeast(GAIN_MIN_DB10).coerceAtMost(GAIN_MAX_DB10)
+            gainConfirmPending = false
             if (target <= GAIN_CONFIRM_THRESHOLD_DB10) {
                 gainConfirmedAboveLimit = false
-                gainConfirmPending = false
             }
         }
         sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
         if (target == gainDb10) return false
         gainDb10 = target
+        if (direction > 0 && !gainConfirmedAboveLimit && gainDb10 == GAIN_CONFIRM_THRESHOLD_DB10) {
+            gainConfirmPending = true
+        }
         if (gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10) gainConfirmPending = false
         return true
     }
 
-    private fun applyHorizontalStep(direction: Int, step: Int, nowMs: Long): Boolean = when (panelItem) {
+    private fun applyHorizontalStep(
+        direction: Int,
+        step: Int,
+        nowMs: Long,
+        explicit: Boolean,
+    ): Boolean = when (panelItem) {
         ControlPanelItem.BRIGHTNESS -> applyBrightnessStep(direction, step, nowMs)
-        ControlPanelItem.GAIN -> applyGainStep(direction, step, nowMs)
+        ControlPanelItem.GAIN -> applyGainStep(direction, step, nowMs, explicit)
+        ControlPanelItem.BLUR -> applyBlurStep(direction, step, nowMs)
         else -> cycleWallpaper(direction, nowMs)
-    }
-
-    private fun handleGainOk(nowMs: Long): Boolean {
-        sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
-        stopRepeat()
-        if (gainConfirmPending) {
-            gainConfirmPending = false
-            gainConfirmedAboveLimit = true
-            gainDb10 = (GAIN_CONFIRM_THRESHOLD_DB10 + 1).coerceAtMost(GAIN_MAX_DB10)
-            return true
-        }
-        gainConfirmedAboveLimit = false
-        gainConfirmPending = false
-        if (gainDb10 == 0) return false
-        gainDb10 = 0
-        return true
     }
 
     /** Controller rollback/control-loss hook; never bypasses the +6 dB confirmation on edits. */
@@ -536,6 +650,52 @@ internal class BrightnessGestureEngine(
         gainDb10 = db10.coerceIn(GAIN_MIN_DB10, GAIN_MAX_DB10)
         gainConfirmedAboveLimit = gainDb10 > GAIN_CONFIRM_THRESHOLD_DB10
         gainConfirmPending = false
+    }
+
+    fun syncBlurPercent(percent: Int) {
+        blurPercent = percent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+    }
+
+    fun syncTimerState(active: Boolean, remainingMs: Long, endAtMs: Long) {
+        val wasActive = timerActive
+        val oldEndAt = timerEndAtMs
+        val oldRemaining = timerRemainingMs
+        timerActive = active
+        timerRemainingMs = remainingMs.coerceAtLeast(0L)
+        timerEndAtMs = if (active) endAtMs.coerceAtLeast(0L) else 0L
+        if (!sliderVisible || panelItem != ControlPanelItem.TIMER) return
+        val structural = wasActive != active ||
+            (active && oldEndAt != timerEndAtMs) ||
+            (oldRemaining > 0L && timerRemainingMs == 0L)
+        if (!structural) return
+        val candidate = timerDraftMinutesForState(timerActive, timerRemainingMs)
+        val unedited = timerDraftMinutes == timerDraftBaselineMinutes
+        timerDraftBaselineMinutes = candidate
+        if (unedited) timerDraftMinutes = candidate
+    }
+
+    fun showStatus(message: String, nowMs: Long) {
+        statusMessage = message
+        statusHideAtMs = nowMs + PANEL_STATUS_DURATION_MS
+    }
+
+    fun onStatusTimeout(nowMs: Long): Boolean {
+        if (statusMessage == null || nowMs < statusHideAtMs) return false
+        statusMessage = null
+        statusHideAtMs = 0L
+        return true
+    }
+
+    fun consumeTimerAction(): TimerAction? {
+        val action = pendingTimerAction
+        pendingTimerAction = null
+        return action
+    }
+
+    fun consumeBluetoothSettingsRequest(): Boolean {
+        val requested = pendingBluetoothSettings
+        pendingBluetoothSettings = false
+        return requested
     }
 
     private fun onMuteDown(nowMs: Long, repeatCount: Int): GestureKeyDecision {
@@ -645,6 +805,27 @@ internal class BrightnessGestureEngine(
             suppressedKeys.add(keyCode)
             return GestureKeyDecision.CONSUME
         }
+        if (isControlPanelCloseKey(keyCode)) {
+            suppressedKeys.add(keyCode)
+            if (keyCode != KEYCODE_BACK) {
+                when (panelItem) {
+                    ControlPanelItem.TIMER -> {
+                        val draft = timerDraftMinutes
+                        if (draft != timerDraftBaselineMinutes) {
+                            pendingTimerAction = if (draft == TIMER_DRAFT_OFF_MINUTES) {
+                                TimerAction.Cancel
+                            } else {
+                                TimerAction.Start(draft)
+                            }
+                        }
+                    }
+                    ControlPanelItem.BLUETOOTH -> pendingBluetoothSettings = true
+                    else -> Unit
+                }
+            }
+            closeSlider(nowMs)
+            return GestureKeyDecision.CONSUME
+        }
         val lastUp = lastSliderKeyUpAtMs[keyCode]
         if (lastUp != null && nowMs - lastUp < MUTE_KEY_DEBOUNCE_MS) {
             suppressedKeys.add(keyCode)
@@ -657,18 +838,25 @@ internal class BrightnessGestureEngine(
             }
             isBrightnessSliderAdjustKey(keyCode) -> {
                 val direction = if (keyCode == KEYCODE_DPAD_RIGHT) 1 else -1
-                if (panelItem == ControlPanelItem.BRIGHTNESS || panelItem == ControlPanelItem.GAIN) {
-                    activeSliderKey = keyCode
-                    applyHorizontalStep(direction, 1, nowMs)
-                    repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
-                } else {
-                    stopRepeat()
-                    cycleWallpaper(direction, nowMs)
+                when (panelItem) {
+                    ControlPanelItem.BRIGHTNESS,
+                    ControlPanelItem.GAIN,
+                    ControlPanelItem.BLUR -> {
+                        activeSliderKey = keyCode
+                        applyHorizontalStep(direction, 1, nowMs, explicit = true)
+                        repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+                    }
+                    ControlPanelItem.TIMER -> {
+                        activeSliderKey = keyCode
+                        changeTimerDraft(direction, 1, nowMs)
+                        repeatStartAtMs = nowMs + SLIDER_REPEAT_START_DELAY_MS
+                    }
+                    ControlPanelItem.BLUETOOTH -> stopRepeat()
+                    else -> {
+                        stopRepeat()
+                        cycleWallpaper(direction, nowMs)
+                    }
                 }
-            }
-            (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
-                panelItem == ControlPanelItem.GAIN -> {
-                handleGainOk(nowMs)
             }
         }
         return GestureKeyDecision.CONSUME
@@ -682,33 +870,30 @@ internal class BrightnessGestureEngine(
         val wasSuppressed = suppressedKeys.remove(keyCode)
         if (activeSliderKey == keyCode) stopRepeat()
         if (wasSuppressed || sliderVisible) lastSliderKeyUpAtMs[keyCode] = nowMs
-        val isGainOkKey = (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
-            panelItem == ControlPanelItem.GAIN
-        val closesSlider = sliderVisible && wasSuppressed && (
-            keyCode == KEYCODE_BACK ||
-                (!isGainOkKey && (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER))
-            )
-        if (closesSlider) {
-            closeSlider(nowMs)
-        } else if (sliderVisible) {
-            sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
-        }
-        return if (wasSuppressed || sliderVisible || closesSlider) {
+        if (sliderVisible) sliderIdleAtMs = nowMs + SLIDER_IDLE_TIMEOUT_MS
+        return if (wasSuppressed || sliderVisible) {
             GestureKeyDecision.CONSUME
         } else {
             GestureKeyDecision.IGNORE
         }
     }
 
-    /** One smooth auto-repeat step for the held DPAD left/right direction (accelerating). */
+    /** One smooth auto-repeat step for the held DPAD left/right direction. */
     fun onRepeatTick(nowMs: Long): Boolean {
         if (!sliderVisible) return false
         if (nowMs < repeatStartAtMs) return false
         val key = activeSliderKey ?: return false
-        if (panelItem != ControlPanelItem.BRIGHTNESS && panelItem != ControlPanelItem.GAIN) return false
         val direction = if (key == KEYCODE_DPAD_RIGHT) 1 else -1
-        val multiplier = repeatMultiplier(nowMs)
-        return applyHorizontalStep(direction, multiplier, nowMs)
+        return when (panelItem) {
+            ControlPanelItem.BRIGHTNESS,
+            ControlPanelItem.GAIN,
+            ControlPanelItem.BLUR -> {
+                val multiplier = repeatMultiplier(nowMs)
+                applyHorizontalStep(direction, multiplier, nowMs, explicit = false)
+            }
+            ControlPanelItem.TIMER -> changeTimerDraft(direction, 1, nowMs)
+            else -> false
+        }
     }
 
     fun onSliderIdleTimeout(nowMs: Long): Boolean {
@@ -784,10 +969,14 @@ internal class BrightnessGestureEngine(
         sliderIdleAtMs = 0L
         activeSliderKey = null
         repeatStartAtMs = 0L
-        panelItem = ControlPanelItem.BRIGHTNESS
         gainDb10 = 0
         gainConfirmPending = false
         gainConfirmedAboveLimit = false
+        pendingTimerAction = null
+        pendingBluetoothSettings = false
+        resetTimerDraft()
+        statusMessage = null
+        statusHideAtMs = 0L
         brightnessPercent = BRIGHTNESS_MAX_PERCENT
         indicatorVisible = showIndicator
         indicatorHideAtMs = if (showIndicator) nowMs + BRIGHTNESS_INDICATOR_HIDE_MS else 0L
@@ -796,6 +985,9 @@ internal class BrightnessGestureEngine(
     private fun currentPanelValue(): String = when (panelItem) {
         ControlPanelItem.BRIGHTNESS -> "$brightnessPercent%"
         ControlPanelItem.GAIN -> formatGainDb(gainDb10)
+        ControlPanelItem.TIMER -> formatTimerDraft(timerDraftMinutes)
+        ControlPanelItem.BLUETOOTH -> "Настройки"
+        ControlPanelItem.BLUR -> "$blurPercent%"
         ControlPanelItem.RESOLUTION,
         ControlPanelItem.VIDEO,
         ControlPanelItem.SVG -> {
@@ -803,6 +995,39 @@ internal class BrightnessGestureEngine(
             val labels = source?.labels(panelItem.key).orEmpty()
             val index = source?.index(panelItem.key) ?: 0
             labels.getOrNull(index.coerceIn(0, labels.lastIndex.coerceAtLeast(0))) ?: "—"
+        }
+    }
+
+    private fun currentPanelHint(): String? = when {
+        panelItem == ControlPanelItem.GAIN && gainConfirmPending -> GAIN_CONFIRM_HINT
+        statusMessage != null -> statusMessage
+        panelItem == ControlPanelItem.BLUETOOTH -> BLUETOOTH_OPEN_HINT
+        panelItem == ControlPanelItem.TIMER && sliderVisible && timerActive ->
+            "Осталось ${formatSleepRemaining(timerRemainingMs)}"
+        else -> null
+    }
+
+    private fun currentPanelProgress(): Float? {
+        return when (panelItem) {
+            ControlPanelItem.BRIGHTNESS ->
+                (brightnessPercent - BRIGHTNESS_MIN_PERCENT).toFloat() /
+                    (BRIGHTNESS_MAX_PERCENT - BRIGHTNESS_MIN_PERCENT).toFloat()
+            ControlPanelItem.GAIN ->
+                ((gainDb10 - GAIN_MIN_DB10).toFloat() /
+                    (GAIN_MAX_DB10 - GAIN_MIN_DB10).toFloat()).coerceIn(0f, 1f)
+            ControlPanelItem.BLUR -> blurPercent.toFloat() / BLUR_MAX_PERCENT.toFloat()
+            ControlPanelItem.TIMER ->
+                timerDraftMinutes.toFloat() / TIMER_DRAFT_MAX_MINUTES.toFloat()
+            ControlPanelItem.BLUETOOTH -> null
+            ControlPanelItem.RESOLUTION,
+            ControlPanelItem.VIDEO,
+            ControlPanelItem.SVG -> {
+                val source = wallpapers ?: return null
+                val labels = source.labels(panelItem.key)
+                if (labels.isEmpty()) return null
+                val index = source.index(panelItem.key).coerceIn(0, labels.lastIndex)
+                if (labels.size <= 1) 0f else index.toFloat() / (labels.size - 1).toFloat()
+            }
         }
     }
 
@@ -815,8 +1040,14 @@ internal class BrightnessGestureEngine(
         panelItem = panelItem,
         gainDb10 = gainDb10,
         gainConfirmPending = gainConfirmPending,
+        blurPercent = blurPercent,
+        timerActive = timerActive,
+        timerRemainingMs = timerRemainingMs,
+        timerDraftMinutes = timerDraftMinutes,
+        statusMessage = statusMessage,
         panelTitle = panelItem.title,
         panelValue = currentPanelValue(),
-        panelHint = if (panelItem == ControlPanelItem.GAIN && gainConfirmPending) GAIN_CONFIRM_HINT else null,
+        panelHint = currentPanelHint(),
+        panelProgress = currentPanelProgress(),
     )
 }

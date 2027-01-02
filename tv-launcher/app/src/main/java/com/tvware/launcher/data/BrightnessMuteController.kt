@@ -1,21 +1,34 @@
 package com.tvware.launcher.data
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
+import android.widget.Toast
+import com.tvware.launcher.LauncherApp
 import com.tvware.launcher.sleep.SleepTimerAccessibilityService
+import java.io.IOException
 import java.io.PrintWriter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -27,6 +40,7 @@ import kotlinx.coroutines.launch
 class BrightnessMuteController(context: Context) {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val launcherPreferences = LauncherPreferences(appContext)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wallpaperSource = object : WallpaperSelectionSource {
@@ -43,6 +57,7 @@ class BrightnessMuteController(context: Context) {
     private val engine = BrightnessGestureEngine(
         initialEnabled = preferences.getBoolean(KEY_ENABLED, true),
         initialGainDb10 = 0,
+        initialPanelItem = controlPanelItemForKey(preferences.getString(KEY_LAST_PANEL_ITEM, null)),
         wallpapers = wallpaperSource,
     )
     private val _state = MutableStateFlow(engine.toUi())
@@ -76,14 +91,30 @@ class BrightnessMuteController(context: Context) {
     private val gainCoordinator = GainControlCoordinator(gainAudio) { hint -> handleGainFailure(hint) }
     private val gainLostCallback: () -> Unit = { onGainControlLost() }
     private val gainStateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var gainStateJob: Job? = null
+    private var timerStateJob: Job? = null
     private var sessionGeneration: Int = 0
+    private var lastPersistedPanelItemKey: String = engine.panelItem.key
+    private var lastHandledBlurPercent: Int = engine.blurPercent
+    private var observedPersistedBlurPercent: Int? = null
+    private var pendingBlurWrite: Int? = null
+    private var blurWriteActive: Boolean = false
+    private var repeatScheduled: Boolean = false
+    private var repeatScheduledKey: Int? = null
+    private var repeatScheduledStartAtMs: Long = 0L
+
+    private val sleepTimer: SleepTimerController?
+        get() = (appContext as? LauncherApp)?.sleepTimer
 
     init {
         AudioGainController.onControlLost = gainLostCallback
+        observeBackgroundBlur()
+        startTimerStateObserver()
     }
 
     private val muteLongPressRunnable = Runnable {
+        syncTimerFromController()
         if (engine.onMuteLongPress(SystemClock.uptimeMillis())) {
             diagnosticMuteSliderOpens++
             persistDiagnosticCounters()
@@ -99,18 +130,20 @@ class BrightnessMuteController(context: Context) {
 
     private val repeatRunnable = object : Runnable {
         override fun run() {
+            repeatScheduled = false
+            repeatScheduledKey = null
+            repeatScheduledStartAtMs = 0L
             if (!engine.sliderVisible || !engine.canStepNext()) {
                 scheduleSliderIdle()
                 return
             }
             val now = SystemClock.uptimeMillis()
             engine.onRepeatTick(now)
+            persistBlurIfAdjusted()
             reconcileGain(explicit = false)
             publishOverlay()
             scheduleSliderIdle()
-            if (engine.canStepNext()) {
-                mainHandler.postDelayed(this, SLIDER_STEP_INTERVAL_MS)
-            }
+            scheduleRepeatIfNeeded(now)
         }
     }
 
@@ -118,6 +151,12 @@ class BrightnessMuteController(context: Context) {
         if (engine.onSliderIdleTimeout(SystemClock.uptimeMillis())) {
             gainCoordinator.onPanelClosed()
             syncAfterEvent()
+        }
+    }
+
+    private val statusHideRunnable = Runnable {
+        if (engine.onStatusTimeout(SystemClock.uptimeMillis())) {
+            publishOverlay()
         }
     }
 
@@ -148,14 +187,11 @@ class BrightnessMuteController(context: Context) {
             return false
         }
         val now = SystemClock.uptimeMillis()
+        syncTimerFromController()
         val wasSliderOpen = engine.sliderVisible
         val gainAdjustDown = event.action == KeyEvent.ACTION_DOWN &&
             event.repeatCount == 0 &&
             (keyCode == KEYCODE_DPAD_LEFT || keyCode == KEYCODE_DPAD_RIGHT) &&
-            wasSliderOpen &&
-            engine.panelItem == ControlPanelItem.GAIN
-        val gainOkDown = event.action == KeyEvent.ACTION_DOWN &&
-            (keyCode == KEYCODE_DPAD_CENTER || keyCode == KEYCODE_ENTER) &&
             wasSliderOpen &&
             engine.panelItem == ControlPanelItem.GAIN
         val decision = when (event.action) {
@@ -164,12 +200,13 @@ class BrightnessMuteController(context: Context) {
             else -> GestureKeyDecision.IGNORE
         }
         if (gainAdjustDown) gainCoordinator.onExplicitAdjustmentStarted()
-        if (gainOkDown && engine.gainDb10 == 0) gainCoordinator.clearError()
         if (wasSliderOpen && !engine.sliderVisible) gainCoordinator.onPanelClosed()
         if (isMuteKey && !wasSliderOpen && engine.sliderVisible) {
             diagnosticMuteSliderOpens++
             persistDiagnosticCounters()
         }
+        val freshDown = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+        if (freshDown) applyPendingPanelActions()
         when (decision) {
             GestureKeyDecision.IGNORE -> {
                 syncState()
@@ -183,10 +220,197 @@ class BrightnessMuteController(context: Context) {
                 return true
             }
             GestureKeyDecision.CONSUME -> {
-                syncAfterEvent(explicitGain = event.action == KeyEvent.ACTION_DOWN)
+                syncAfterEvent(explicitGain = gainAdjustDown)
                 return true
             }
         }
+    }
+
+    private fun applyPendingPanelActions() {
+        val timerAction = engine.consumeTimerAction()
+        if (timerAction != null) {
+            val timer = sleepTimer
+            when (timerAction) {
+                TimerAction.Cancel -> {
+                    timer?.cancelTimer()
+                    syncTimerFromController()
+                }
+                is TimerAction.Start -> {
+                    val started = timer != null && timer.startTimer(timerAction.minutes)
+                    if (!started) {
+                        engine.showStatus(TIMER_START_FAILED_HINT, SystemClock.uptimeMillis())
+                        showShortToast(TIMER_START_FAILED_HINT)
+                    }
+                    syncTimerFromController()
+                }
+            }
+        }
+        if (engine.consumeBluetoothSettingsRequest()) {
+            if (!launchBluetoothSettings()) {
+                engine.showStatus(BLUETOOTH_OPEN_FAILED_HINT, SystemClock.uptimeMillis())
+                showShortToast(BLUETOOTH_OPEN_FAILED_HINT)
+            }
+        }
+    }
+
+    private fun showShortToast(message: String) {
+        runCatching {
+            Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchBluetoothSettings(): Boolean {
+        val actions = listOf(Settings.ACTION_BLUETOOTH_SETTINGS, Settings.ACTION_SETTINGS)
+        return launchFirstSystemSettingsHandler(
+            actions = actions,
+            findHandler = { action -> findSystemSettingsHandler(action) },
+            launch = { action, handler ->
+                appContext.startActivity(
+                    Intent(action).apply {
+                        component = ComponentName(handler.packageName, handler.className)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            },
+        )
+    }
+
+    private fun findSystemSettingsHandler(action: String): SystemSettingsHandler? {
+        val resolved = runCatching {
+            appContext.packageManager.queryIntentActivities(
+                Intent(action),
+                PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY,
+            )
+        }.getOrDefault(emptyList())
+        return selectSystemSettingsHandler(
+            resolved.mapNotNull { resolveInfo ->
+                val activityInfo = resolveInfo.activityInfo ?: return@mapNotNull null
+                val appInfo = activityInfo.applicationInfo ?: return@mapNotNull null
+                SystemSettingsHandler(
+                    packageName = activityInfo.packageName.orEmpty(),
+                    className = activityInfo.name.orEmpty(),
+                    exported = activityInfo.exported,
+                    enabled = activityInfo.enabled && appInfo.enabled,
+                    system = (appInfo.flags and
+                        (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
+                )
+            },
+        )
+    }
+
+    private fun syncTimerFromController() {
+        val state = sleepTimer?.state?.value ?: return
+        engine.syncTimerState(state.active, state.remainingMs, state.endAtMs)
+    }
+
+    private fun startTimerStateObserver() {
+        if (timerStateJob?.isActive == true) return
+        val timer = sleepTimer ?: return
+        timerStateJob = persistenceScope.launch {
+            timer.state.collect { state ->
+                val timerVisible = engine.sliderVisible && engine.panelItem == ControlPanelItem.TIMER
+                engine.syncTimerState(state.active, state.remainingMs, state.endAtMs)
+                if (timerVisible) publishOverlay()
+            }
+        }
+    }
+
+    private fun observeBackgroundBlur() {
+        persistenceScope.launch {
+            while (true) {
+                try {
+                    launcherPreferences.settingsFlow
+                        .map { it.backgroundBlurPercent }
+                        .distinctUntilChanged()
+                        .collect { percent -> onBackgroundBlurObserved(percent) }
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IOException) {
+                    delay(BLUR_OBSERVE_RETRY_MS)
+                }
+            }
+        }
+    }
+
+    private fun onBackgroundBlurObserved(percent: Int) {
+        val clamped = percent.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        observedPersistedBlurPercent = clamped
+        if (!shouldAcceptBlurObservation(blurWriteActive, pendingBlurWrite != null)) return
+        lastHandledBlurPercent = clamped
+        if (engine.blurPercent == clamped) return
+        engine.syncBlurPercent(clamped)
+        publishOverlay()
+    }
+
+    private fun persistBlurIfAdjusted() {
+        val current = engine.blurPercent
+        if (current == lastHandledBlurPercent) return
+        lastHandledBlurPercent = current
+        pendingBlurWrite = current
+        if (blurWriteActive) return
+        blurWriteActive = true
+        persistenceScope.launch {
+            try {
+                while (true) {
+                    var failed = false
+                    while (true) {
+                        val next = pendingBlurWrite ?: break
+                        pendingBlurWrite = null
+                        val written = try {
+                            launcherPreferences.setBackgroundBlurPercent(next)
+                            true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: IOException) {
+                            false
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (!written) failed = true
+                    }
+                    reconcileBlurAfterWrites(failed)
+                    if (pendingBlurWrite == null) break
+                }
+            } finally {
+                blurWriteActive = false
+            }
+        }
+    }
+
+    private suspend fun reconcileBlurAfterWrites(failed: Boolean) {
+        val actual = try {
+            launcherPreferences.settingsFlow
+                .map { it.backgroundBlurPercent }
+                .first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            blurFallbackAfterWriteFailure(
+                observedPersistedPercent = observedPersistedBlurPercent,
+                localPercent = engine.blurPercent,
+                failed = failed,
+            )
+        }
+        if (actual == null) return
+        val update = reconcileBlurWithPersisted(
+            localPercent = engine.blurPercent,
+            actualPersistedPercent = actual,
+            hasPendingWrite = pendingBlurWrite != null,
+        ) ?: return
+        observedPersistedBlurPercent = actual.coerceIn(BLUR_MIN_PERCENT, BLUR_MAX_PERCENT)
+        lastHandledBlurPercent = update.localPercent
+        if (update.changed) {
+            engine.syncBlurPercent(update.localPercent)
+            publishOverlay()
+        }
+    }
+
+    private fun persistPanelItemIfChanged() {
+        val key = engine.panelItem.key
+        if (key == lastPersistedPanelItemKey) return
+        lastPersistedPanelItemKey = key
+        preferences.edit().putString(KEY_LAST_PANEL_ITEM, key).apply()
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -212,13 +436,14 @@ class BrightnessMuteController(context: Context) {
     fun adjustBrightnessBy(delta: Int) {
         if (delta == 0) return
         val now = SystemClock.uptimeMillis()
-        mainHandler.removeCallbacks(repeatRunnable)
+        clearRepeatSchedule()
         engine.stopRepeating(now)
         engine.adjustBrightness(delta, now)
         syncAfterEvent()
     }
 
     fun openBrightnessSlider() {
+        syncTimerFromController()
         engine.openSliderManually(SystemClock.uptimeMillis())
         syncAfterEvent()
     }
@@ -228,7 +453,7 @@ class BrightnessMuteController(context: Context) {
         val delta = target - engine.brightnessPercent
         if (delta == 0) return
         val now = SystemClock.uptimeMillis()
-        mainHandler.removeCallbacks(repeatRunnable)
+        clearRepeatSchedule()
         engine.stopRepeating(now)
         engine.adjustBrightness(delta, now)
         syncAfterEvent()
@@ -327,7 +552,7 @@ class BrightnessMuteController(context: Context) {
         gainCoordinator.updateAdjustmentActive(false)
         val now = SystemClock.uptimeMillis()
         if (engine.panelItem == ControlPanelItem.GAIN) {
-            mainHandler.removeCallbacks(repeatRunnable)
+            clearRepeatSchedule()
             engine.stopRepeating(now)
         }
         engine.restoreGainDb10(0)
@@ -375,6 +600,8 @@ class BrightnessMuteController(context: Context) {
     }
 
     private fun syncAfterEvent(explicitGain: Boolean = false) {
+        persistPanelItemIfChanged()
+        persistBlurIfAdjusted()
         reconcileGain(explicit = explicitGain)
         val now = SystemClock.uptimeMillis()
         mainHandler.removeCallbacks(muteLongPressRunnable)
@@ -387,17 +614,42 @@ class BrightnessMuteController(context: Context) {
             val remaining = engine.muteMaxHoldAtMs - now
             mainHandler.postDelayed(muteMaxHoldRunnable, remaining.coerceAtLeast(1L))
         }
-        mainHandler.removeCallbacks(repeatRunnable)
-        if (engine.canStepNext()) {
-            val remaining = engine.repeatStartAtMs - now
-            mainHandler.postDelayed(
-                repeatRunnable,
-                if (remaining > 0L) remaining else SLIDER_STEP_INTERVAL_MS,
-            )
-        }
+        scheduleRepeatIfNeeded(now)
         scheduleSliderIdle()
         scheduleIndicatorHide()
+        scheduleStatusHide()
         publishOverlay()
+    }
+
+    private fun clearRepeatSchedule() {
+        mainHandler.removeCallbacks(repeatRunnable)
+        repeatScheduled = false
+        repeatScheduledKey = null
+        repeatScheduledStartAtMs = 0L
+    }
+
+    private fun scheduleRepeatIfNeeded(now: Long) {
+        val update = planRepeatTick(
+            canStepNext = engine.canStepNext(),
+            activeKey = engine.activeSliderKey,
+            repeatStartAtMs = engine.repeatStartAtMs,
+            scheduled = repeatScheduled,
+            scheduledKey = repeatScheduledKey,
+            scheduledStartAtMs = repeatScheduledStartAtMs,
+            nowMs = now,
+            intervalMs = SLIDER_STEP_INTERVAL_MS,
+        )
+        when (update.action) {
+            RepeatTickAction.CANCEL -> clearRepeatSchedule()
+            RepeatTickAction.KEEP -> Unit
+            RepeatTickAction.RESCHEDULE -> {
+                mainHandler.removeCallbacks(repeatRunnable)
+                mainHandler.postDelayed(repeatRunnable, update.delayMs)
+                repeatScheduled = true
+                repeatScheduledKey = engine.activeSliderKey
+                repeatScheduledStartAtMs = engine.repeatStartAtMs
+            }
+        }
     }
 
     private fun scheduleSliderIdle() {
@@ -414,12 +666,20 @@ class BrightnessMuteController(context: Context) {
         mainHandler.postDelayed(indicatorHideRunnable, delay + 10L)
     }
 
+    private fun scheduleStatusHide() {
+        mainHandler.removeCallbacks(statusHideRunnable)
+        if (engine.statusMessage == null) return
+        val delay = (engine.statusHideAtMs - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+        mainHandler.postDelayed(statusHideRunnable, delay)
+    }
+
     private fun cancelAllTimers() {
         mainHandler.removeCallbacks(muteLongPressRunnable)
         mainHandler.removeCallbacks(muteMaxHoldRunnable)
-        mainHandler.removeCallbacks(repeatRunnable)
+        clearRepeatSchedule()
         mainHandler.removeCallbacks(sliderIdleRunnable)
         mainHandler.removeCallbacks(indicatorHideRunnable)
+        mainHandler.removeCallbacks(statusHideRunnable)
     }
 
     private fun currentUi(): BrightnessGestureUiState {
@@ -437,18 +697,14 @@ class BrightnessMuteController(context: Context) {
         _state.value = currentUi()
     }
 
-    private fun panelProgress(ui: BrightnessGestureUiState): Float? = when (ui.panelItem) {
-        ControlPanelItem.BRIGHTNESS ->
-            (ui.brightnessPercent - BRIGHTNESS_MIN_PERCENT).toFloat() /
-                (BRIGHTNESS_MAX_PERCENT - BRIGHTNESS_MIN_PERCENT).toFloat()
-        ControlPanelItem.GAIN -> ((ui.gainDb10 + 600).toFloat() / 780f).coerceIn(0f, 1f)
-        else -> null
-    }
-
     private fun publishOverlay() {
         val ui = currentUi()
         _state.value = ui
-        if (ui.brightnessPercent < BRIGHTNESS_MAX_PERCENT || ui.indicatorVisible || ui.sliderVisible) {
+        if (ui.brightnessPercent < BRIGHTNESS_MAX_PERCENT ||
+            ui.indicatorVisible ||
+            ui.sliderVisible ||
+            ui.statusMessage != null
+        ) {
             SleepTimerAccessibilityService.updateControlPanel(
                 percent = ui.brightnessPercent,
                 showIndicator = ui.indicatorVisible,
@@ -456,7 +712,8 @@ class BrightnessMuteController(context: Context) {
                 panelTitle = ui.panelTitle,
                 panelValue = ui.panelValue,
                 panelHint = ui.panelHint,
-                panelProgress = if (ui.sliderVisible) panelProgress(ui) else null,
+                panelProgress = if (ui.sliderVisible) ui.panelProgress else null,
+                panelItem = ui.panelItem,
             )
         } else {
             SleepTimerAccessibilityService.hideBrightnessOverlay()
@@ -469,5 +726,7 @@ class BrightnessMuteController(context: Context) {
         const val KEY_DIAG_MUTE_EVENTS = "diag_mute_events"
         const val KEY_DIAG_MUTE_SHORT_MUTES = "diag_mute_short_mutes"
         const val KEY_DIAG_MUTE_SLIDER_OPENS = "diag_mute_slider_opens"
+        const val KEY_LAST_PANEL_ITEM = "last_panel_item"
+        const val BLUR_OBSERVE_RETRY_MS = 250L
     }
 }

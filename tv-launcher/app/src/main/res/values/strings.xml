@@ -5,5 +5,5 @@
     <string name="dream_service_label">TV Launcher LRCLIB Заставка</string>
     <string name="sleep_accessibility_label">TV Launcher LRCLIB: Таймер сна</string>
     <string name="remote_ime_label">TV Launcher Remote Input</string>
-    <string name="sleep_accessibility_description">Таймер сна (Home/сон) и меню MUTE: короткое MUTE — один обычный mute, удержание ~1с или кнопка «Панель» в настройках открывает панель MUTE (Яркость, Усиление, Разрешение + блюр, Видеообои, SVG-анимации; ↑↓ — пункты, ←→ — значение или выбор обоев, OK — сброс усиления и подтверждение выше +6 дБ, Назад — закрыть, таймаут 5с). VOL всегда штатный. Не читает содержимое окон и не собирает данные.</string>
+    <string name="sleep_accessibility_description">Таймер сна (Home/сон) и карусель MUTE: короткое MUTE — обычный mute, удержание ~1с или «Панель» — карусель внизу слева (8 пунктов: Яркость, Усиление, Таймер сна, Bluetooth, Разрешение видео, Размытие обоев, Видеообои, SVG). ↑↓ — пункт, ←→ — значение, OK — сразу закрыть (усиление не сбрасывается; выше +6 дБ — отпустить и нажать →), Назад/5с — закрыть. Таймер сна: OK применяет выбор, уход/Назад/5с отменяют. Bluetooth: OK открывает настройки Bluetooth (подключение вручную). VOL всегда штатный. Не читает окна и не собирает данные.</string>
 </resources>
